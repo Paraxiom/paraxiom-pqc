@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+The public key rebuilt from the private key. Additions only: nothing that compiled against 0.3.0
+stops compiling, and no existing function changes what it does.
+
+### Added
+
+- `sign::verification_key(&SigningKey)`: the verification key that belongs to a signing key.
+  ML-DSA: the public key of ML-DSA.KeyGen_internal on the 32-byte seed (FIPS 204), which is also
+  the way to get a key pair from a seed made elsewhere. SLH-DSA: PK.seed and PK.root, with
+  PK.root computed again from SK.seed and PK.seed; a key whose stored PK.root differs is an
+  error. Falcon: computed from the private polynomials, on the targets where Falcon signing is
+  built, an error elsewhere.
+- `kem::encapsulation_key(&DecapsulationKey)`: the encapsulation key of ML-KEM.KeyGen_internal on
+  the 64-byte seed `d || z` (FIPS 203).
+- Both exist for a module that takes in a private key together with a public key it did not
+  compute (an import, a backup, a key migration) and has to check that the two belong together:
+  rebuild the public key and compare. Until now a caller had to reach into the backend crates
+  for that.
+- A key of the wrong length is `PqcError::InvalidKeySize` with the expected length.
+- Tests: every NIST ACVP keyGen vector already in `tests/acvp/` now also goes through the two
+  functions (30 ML-KEM, 30 ML-DSA, 30 SLH-DSA), with each SLH-DSA key refused after one bit is
+  changed in SK.seed or in PK.root; property tests from arbitrary seeds; unit tests for every
+  algorithm, wrong lengths, and a Falcon key under the label of the other degree.
+
+### Not in this release
+
+- No fuzz target for the two functions.
+- No Falcon known-answer vector for the rebuilt public key; it is checked against `keypair` only.
+- The cost is that of key generation. For SLH-DSA-SHAKE-256s that is much the slowest.
+
 ## 0.3.0 (2026-11-27)
 
 SLH-DSA-SHAKE-256f, context strings, and hedged SLH-DSA signing in `sign_randomized`. 0.3.0
