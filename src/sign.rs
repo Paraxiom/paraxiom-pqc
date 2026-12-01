@@ -93,6 +93,43 @@ pub fn keypair_qrng<S: crate::qrng::QuantumSource>(
     }
 }
 
+/// Rebuild the verification key that belongs to a signing key.
+///
+/// This is what a module needs when it takes in a private key that arrives with a public key
+/// it did not compute itself (an import, a backup, a key migration): rebuild the public key
+/// from the private one and compare it, byte for byte, with the one that was announced. The
+/// result is the same bytes [`keypair`] returns as `vk` for that signing key.
+///
+/// - ML-DSA: `sk.bytes` is the 32-byte seed ξ, and the result is the public key of
+///   ML-DSA.KeyGen_internal(ξ) (FIPS 204). This is also how to get a key pair from a seed that
+///   was produced elsewhere: put the seed in a [`SigningKey`] and call this.
+/// - SLH-DSA: `sk.bytes` is SK.seed || SK.prf || PK.seed || PK.root (FIPS 205). PK.root is
+///   computed again from SK.seed and PK.seed, as in slh_keygen_internal, and a key whose stored
+///   PK.root differs is an error: it would announce one public key and sign under another.
+/// - Falcon: the public key is computed from the private polynomials. Like Falcon signing, this
+///   is built only on some targets ([`FALCON_SIGNING_AVAILABLE`]); elsewhere it is an error.
+///
+/// A key of the wrong length for its algorithm is an error. The work is that of key generation;
+/// for SLH-DSA-SHAKE-256s that takes far longer than for the other algorithms. The backend keys
+/// built on the way clear themselves on drop.
+pub fn verification_key(sk: &SigningKey) -> Result<VerificationKey, PqcError> {
+    let bytes = match sk.algorithm {
+        SignAlgorithm::MlDsa44 => ml_dsa_verification_key::<ml_dsa::MlDsa44>(sk)?,
+        SignAlgorithm::MlDsa65 => ml_dsa_verification_key::<ml_dsa::MlDsa65>(sk)?,
+        SignAlgorithm::MlDsa87 => ml_dsa_verification_key::<ml_dsa::MlDsa87>(sk)?,
+        SignAlgorithm::SlhDsaShake128f => slh_dsa_verification_key::<slh_dsa::Shake128f>(sk, 16)?,
+        SignAlgorithm::SlhDsaShake256s => slh_dsa_verification_key::<slh_dsa::Shake256s>(sk, 32)?,
+        SignAlgorithm::SlhDsaShake256f => slh_dsa_verification_key::<slh_dsa::Shake256f>(sk, 32)?,
+        SignAlgorithm::Falcon512 | SignAlgorithm::Falcon1024 => {
+            falcon_secret::verification_key(sk)?
+        }
+    };
+    Ok(VerificationKey {
+        algorithm: sk.algorithm,
+        bytes,
+    })
+}
+
 /// Sign a message.
 ///
 /// ML-DSA signs in the hedged (randomized) mode of FIPS 204, through upstream ml-dsa's
@@ -315,6 +352,18 @@ fn ml_dsa_keygen<P: ml_dsa::MlDsaParams + ml_dsa::KeyGen>(
     })
 }
 
+/// The encoded public key of ML-DSA.KeyGen_internal on the seed in `sk`.
+fn ml_dsa_verification_key<P: ml_dsa::MlDsaParams>(sk: &SigningKey) -> Result<Vec<u8>, PqcError> {
+    if sk.bytes.len() != 32 {
+        return Err(PqcError::InvalidKeySize {
+            got: sk.bytes.len(),
+            expected: 32,
+        });
+    }
+    let signing_key = ml_dsa_signing_key::<P>(sk)?;
+    Ok(signing_key.verifying_key().encode().to_vec())
+}
+
 fn ml_dsa_sign<P: ml_dsa::MlDsaParams>(sk: &SigningKey, msg: &[u8]) -> Result<Signature, PqcError> {
     let signing_key = ml_dsa_signing_key::<P>(sk)?;
     let sig = crate::dsa_ct::sign_constant_time(&signing_key, msg, b"")
@@ -370,6 +419,34 @@ fn slh_dsa_keygen<P: slh_dsa::ParameterSet>(
             bytes: vk_bytes,
         },
     })
+}
+
+/// PK.seed || PK.root for the SLH-DSA key in `sk`, with PK.root computed again from SK.seed and
+/// PK.seed. `n` is the security parameter of the set: the key is 4n bytes.
+fn slh_dsa_verification_key<P: slh_dsa::ParameterSet>(
+    sk: &SigningKey,
+    n: usize,
+) -> Result<Vec<u8>, PqcError> {
+    if sk.bytes.len() != 4 * n {
+        return Err(PqcError::InvalidKeySize {
+            got: sk.bytes.len(),
+            expected: 4 * n,
+        });
+    }
+    let rebuilt = slh_dsa::SigningKey::<P>::slh_keygen_internal(
+        &sk.bytes[..n],
+        &sk.bytes[n..2 * n],
+        &sk.bytes[2 * n..3 * n],
+    );
+    // The rebuilt encoding holds SK.seed and SK.prf again; cleared on drop. PK.root is public,
+    // so an ordinary comparison is enough.
+    let rebuilt = Zeroizing::new(rebuilt.to_vec());
+    if rebuilt[3 * n..] != sk.bytes[3 * n..] {
+        return Err(PqcError::Verify(
+            "the PK.root stored in this SLH-DSA signing key is not the one its seeds give".into(),
+        ));
+    }
+    Ok(rebuilt[2 * n..].to_vec())
 }
 
 /// Deterministic SLH-DSA signing with an empty context: what [`sign`] does.
@@ -493,11 +570,26 @@ mod falcon_secret {
         })
     }
 
-    pub(super) fn sign(sk: &SigningKey, msg: &[u8]) -> Result<Signature, PqcError> {
-        // The key must be of the labelled degree: header 0x50 + logn and that degree's length.
+    /// The key must be of the labelled degree: header 0x50 + logn and that degree's length.
+    fn is_of_labelled_degree(sk: &SigningKey) -> bool {
         let logn = super::falcon_logn(sk.algorithm);
         let len = if logn == 10 { 2305 } else { 1281 };
-        if sk.bytes.len() != len || sk.bytes[0] != 0x50 + logn as u8 {
+        sk.bytes.len() == len && sk.bytes[0] == 0x50 + logn as u8
+    }
+
+    /// The public key computed from the private polynomials of `sk`.
+    pub(super) fn verification_key(sk: &SigningKey) -> Result<Vec<u8>, PqcError> {
+        if !is_of_labelled_degree(sk) {
+            return Err(PqcError::KeyGen(
+                "invalid Falcon signing key for this algorithm".into(),
+            ));
+        }
+        FnDsaKeyPair::public_key_from_private(&sk.bytes)
+            .map_err(|e| PqcError::KeyGen(format!("{:?}", e)))
+    }
+
+    pub(super) fn sign(sk: &SigningKey, msg: &[u8]) -> Result<Signature, PqcError> {
+        if !is_of_labelled_degree(sk) {
             return Err(PqcError::Sign(
                 "invalid Falcon signing key for this algorithm".into(),
             ));
@@ -534,6 +626,12 @@ mod falcon_secret {
 
     pub(super) fn sign(_sk: &SigningKey, _msg: &[u8]) -> Result<Signature, PqcError> {
         Err(PqcError::Sign(falcon_refusal("signing")))
+    }
+
+    pub(super) fn verification_key(_sk: &SigningKey) -> Result<Vec<u8>, PqcError> {
+        Err(PqcError::KeyGen(falcon_refusal(
+            "rebuilding a public key from a private key",
+        )))
     }
 }
 
@@ -828,6 +926,133 @@ mod tests {
                 ));
             }
         }
+    }
+
+    // ── verification_key: the public key rebuilt from the private key ──────────────────────
+
+    /// For every algorithm, `verification_key` gives back the verification key `keypair` made
+    /// with that signing key. Falcon where it is built; elsewhere it must refuse.
+    #[test]
+    fn verification_key_is_the_one_keypair_made() {
+        for alg in [
+            SignAlgorithm::MlDsa44,
+            SignAlgorithm::MlDsa65,
+            SignAlgorithm::MlDsa87,
+            SignAlgorithm::SlhDsaShake128f,
+            SignAlgorithm::SlhDsaShake256s,
+            SignAlgorithm::SlhDsaShake256f,
+        ] {
+            let kp = keypair(alg).unwrap();
+            let rebuilt = verification_key(&kp.sk).unwrap();
+            assert_eq!(rebuilt.algorithm, alg);
+            assert_eq!(rebuilt.bytes, kp.vk.bytes, "{alg:?}");
+        }
+        for alg in [SignAlgorithm::Falcon512, SignAlgorithm::Falcon1024] {
+            if FALCON_SIGNING_AVAILABLE {
+                let kp = keypair(alg).unwrap();
+                assert_eq!(
+                    verification_key(&kp.sk).unwrap().bytes,
+                    kp.vk.bytes,
+                    "{alg:?}"
+                );
+            } else {
+                let foreign = SigningKey {
+                    algorithm: alg,
+                    bytes: vec![0u8; 1281],
+                };
+                assert!(matches!(
+                    verification_key(&foreign),
+                    Err(PqcError::KeyGen(_))
+                ));
+            }
+        }
+    }
+
+    /// A signing key of the wrong length is refused with the length that was expected.
+    #[test]
+    fn verification_key_refuses_a_key_of_the_wrong_length() {
+        for (alg, expected) in [
+            (SignAlgorithm::MlDsa44, 32),
+            (SignAlgorithm::MlDsa65, 32),
+            (SignAlgorithm::MlDsa87, 32),
+            (SignAlgorithm::SlhDsaShake128f, 64),
+            (SignAlgorithm::SlhDsaShake256s, 128),
+            (SignAlgorithm::SlhDsaShake256f, 128),
+        ] {
+            for got in [0, expected - 1, expected + 1] {
+                let sk = SigningKey {
+                    algorithm: alg,
+                    bytes: vec![1u8; got],
+                };
+                match verification_key(&sk) {
+                    Err(PqcError::InvalidKeySize {
+                        got: g,
+                        expected: e,
+                    }) => assert_eq!((g, e), (got, expected), "{alg:?}"),
+                    other => panic!("{alg:?}, {got} bytes: {:?}", other.map(|vk| vk.bytes.len())),
+                }
+            }
+        }
+    }
+
+    /// An ML-DSA seed under another ML-DSA label gives that other parameter set's key, not the
+    /// original one: the label is part of the key.
+    #[test]
+    fn verification_key_follows_the_label() {
+        let kp = keypair(SignAlgorithm::MlDsa44).unwrap();
+        let relabelled = SigningKey {
+            algorithm: SignAlgorithm::MlDsa87,
+            bytes: kp.sk.bytes.clone(),
+        };
+        let other = verification_key(&relabelled).unwrap();
+        assert_eq!(other.algorithm, SignAlgorithm::MlDsa87);
+        assert_ne!(other.bytes, kp.vk.bytes);
+        assert_eq!(other.bytes.len(), 2592);
+    }
+
+    /// An SLH-DSA signing key whose stored PK.root is not the one its seeds give is refused,
+    /// whichever part was changed.
+    #[test]
+    fn verification_key_refuses_an_inconsistent_slh_dsa_key() {
+        let kp = keypair(SignAlgorithm::SlhDsaShake128f).unwrap();
+        // One byte in each part: SK.seed, PK.seed, PK.root. (SK.prf does not enter the root.)
+        for at in [0usize, 32, 48, 63] {
+            let mut bytes = kp.sk.bytes.clone();
+            bytes[at] ^= 0x80;
+            let sk = SigningKey {
+                algorithm: SignAlgorithm::SlhDsaShake128f,
+                bytes,
+            };
+            assert!(
+                matches!(verification_key(&sk), Err(PqcError::Verify(_))),
+                "byte {at}"
+            );
+        }
+        // SK.prf is not bound to the public key: changing it changes no public value.
+        let mut bytes = kp.sk.bytes.clone();
+        bytes[16] ^= 0x80;
+        let sk = SigningKey {
+            algorithm: SignAlgorithm::SlhDsaShake128f,
+            bytes,
+        };
+        assert_eq!(verification_key(&sk).unwrap().bytes, kp.vk.bytes);
+    }
+
+    /// A Falcon signing key under the label of the other degree is refused.
+    #[test]
+    fn verification_key_refuses_a_falcon_key_of_the_other_degree() {
+        if !FALCON_SIGNING_AVAILABLE {
+            return;
+        }
+        let kp = keypair(SignAlgorithm::Falcon512).unwrap();
+        let relabelled = SigningKey {
+            algorithm: SignAlgorithm::Falcon1024,
+            bytes: kp.sk.bytes.clone(),
+        };
+        assert!(matches!(
+            verification_key(&relabelled),
+            Err(PqcError::KeyGen(_))
+        ));
     }
 
     /// A Falcon key of the other degree is refused under a label: a Falcon-512 key does not sign
