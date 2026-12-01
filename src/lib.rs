@@ -22,6 +22,7 @@ pub mod error;
 #[cfg(any(feature = "sign", feature = "falcon-verify"))]
 pub mod falcon;
 pub mod kem;
+pub mod key_containers;
 #[cfg(feature = "qrng")]
 pub mod qrng;
 #[cfg(feature = "sign")]
