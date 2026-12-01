@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 (unreleased)
+## 0.3.1 (2026-12-01)
 
 The public key rebuilt from the private key. Additions only: nothing that compiled against 0.3.0
 stops compiling, and no existing function changes what it does.
