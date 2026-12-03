@@ -9,7 +9,7 @@ keywords = ["post-quantum", "cryptography", "ml-kem", "ml-dsa", "falcon"]
 categories = ["cryptography"]
 # Cargo.toml.save (a stale 0.1.3 manifest) and constant-time-hardening (an empty file) are
 # leftovers kept in git but not shipped. .github/ and scripts/ are the repository's CI files.
-exclude = ["lean/.lake/**", "lean/lake-manifest.json", "lean/.lake", "Cargo.toml.save", "constant-time-hardening", "/.github", "/scripts"]
+exclude = ["lean/.lake/**", "lean/lake-manifest.json", "lean/.lake", "Cargo.toml.save", "constant-time-hardening", "/.github", "/scripts", "tests/wycheproof", "tests/wycheproof.rs"]
 
 [workspace]
 members = [
