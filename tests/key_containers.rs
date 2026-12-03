@@ -80,6 +80,43 @@ fn strictness<K, E: std::fmt::Debug>(valid: &[u8], read: impl Fn(&[u8]) -> Resul
     }
 }
 
+/// Where `part` lies in `whole`.
+fn position(whole: &[u8], part: &[u8]) -> usize {
+    whole.windows(part.len()).position(|w| w == part).expect("the part is in the container")
+}
+
+/// For a container with both a seed and an expanded key that agree, whose seed is `seed`:
+/// no change of one byte is read. A change inside the seed or inside the expanded key is
+/// refused as a disagreement between the two. `step` thins the positions tried inside the
+/// expanded key (1 tries every byte).
+fn no_changed_byte_of_the_both_form_is_read<K>(
+    both: &[u8],
+    seed: &[u8],
+    step: usize,
+    read: impl Fn(&[u8]) -> Result<K, ContainerError>,
+) {
+    let seed_at = position(both, seed);
+    // After the seed: the tag and the three length bytes of the expanded key, then the key.
+    let expanded_at = seed_at + seed.len() + 4;
+    let mut tried = 0;
+    for at in (0..expanded_at).chain((expanded_at..both.len()).step_by(step)).chain([both.len() - 1]) {
+        let mut changed = both.to_vec();
+        changed[at] ^= 0x01;
+        let outcome = read(&changed);
+        assert!(outcome.is_err(), "a container changed at byte {at} was read");
+        let in_seed = (seed_at..seed_at + seed.len()).contains(&at);
+        if in_seed || at >= expanded_at {
+            assert!(
+                matches!(outcome, Err(ContainerError::SeedAndExpandedDisagree)),
+                "byte {at}: {:?}",
+                outcome.err()
+            );
+        }
+        tried += 1;
+    }
+    assert!(tried > expanded_at + (both.len() - expanded_at) / step);
+}
+
 // ---------------------------------------------------------------- ML-KEM, RFC 9935
 
 #[test]
@@ -115,11 +152,41 @@ fn each_rfc_9935_private_key_opens_what_was_sealed_to_its_public_key() {
 }
 
 #[test]
-fn the_expanded_form_and_the_form_with_both_are_refused_for_ml_kem() {
+fn the_expanded_form_alone_is_refused_for_ml_kem() {
     for e in kem_examples() {
         assert!(matches!(decapsulation_key_from_pkcs8(&e.expanded), Err(ContainerError::FormNotAccepted(_))));
-        assert!(matches!(decapsulation_key_from_pkcs8(&e.both), Err(ContainerError::FormNotAccepted(_))));
     }
+}
+
+#[test]
+fn the_rfc_9935_keys_with_both_are_read_as_their_seed() {
+    for e in kem_examples() {
+        let key = decapsulation_key_from_pkcs8(&e.both).expect("the RFC's seed and expanded key agree");
+        assert_eq!(key.algorithm, e.algorithm);
+        assert_eq!(key.bytes, counting_seed(64));
+        // What is written back is the seed form: the RFC's own seed example, byte for byte.
+        assert_eq!(decapsulation_key_to_pkcs8(&key).unwrap().to_vec(), e.seed);
+    }
+}
+
+#[test]
+fn an_ml_kem_seed_and_expanded_key_that_disagree_are_refused() {
+    for e in kem_examples() {
+        no_changed_byte_of_the_both_form_is_read(&e.both, &counting_seed(64), 1, decapsulation_key_from_pkcs8);
+    }
+}
+
+#[test]
+fn an_ml_kem_expanded_key_of_another_parameter_set_is_refused_by_its_length() {
+    // The ML-KEM-512 container relabelled ML-KEM-768 (the last byte of the algorithm
+    // identifier): the seed is fine, the expanded key is 1632 bytes where 2400 are due.
+    let mut relabelled = kem_examples().remove(0).both;
+    assert_eq!(relabelled[19], 1);
+    relabelled[19] = 2;
+    assert_eq!(
+        decapsulation_key_from_pkcs8(&relabelled).err(),
+        Some(ContainerError::InvalidKeySize { got: 1632, expected: 2400 })
+    );
 }
 
 #[test]
@@ -245,11 +312,41 @@ mod ml_dsa {
     }
 
     #[test]
-    fn the_expanded_form_and_the_form_with_both_are_refused_for_ml_dsa() {
+    fn the_expanded_form_alone_is_refused_for_ml_dsa() {
         for e in dsa_examples() {
             assert!(matches!(signing_key_from_pkcs8(&e.expanded), Err(ContainerError::FormNotAccepted(_))));
-            assert!(matches!(signing_key_from_pkcs8(&e.both), Err(ContainerError::FormNotAccepted(_))));
         }
+    }
+
+    #[test]
+    fn the_rfc_9881_keys_with_both_are_read_as_their_seed() {
+        for e in dsa_examples() {
+            let key = signing_key_from_pkcs8(&e.both).expect("the RFC's seed and expanded key agree");
+            assert_eq!(key.algorithm, e.algorithm);
+            assert_eq!(key.bytes, counting_seed(32));
+            assert_eq!(signing_key_to_pkcs8(&key).unwrap().to_vec(), e.seed);
+        }
+    }
+
+    #[test]
+    fn an_ml_dsa_seed_and_expanded_key_that_disagree_are_refused() {
+        // Every byte up to the expanded key, then one byte in seven of it (rebuilding an ML-DSA
+        // key for each of its 2560 to 4896 bytes is slow in a debug build).
+        for e in dsa_examples() {
+            no_changed_byte_of_the_both_form_is_read(&e.both, &counting_seed(32), 7, signing_key_from_pkcs8);
+        }
+    }
+
+    #[test]
+    fn an_ml_dsa_expanded_key_of_another_parameter_set_is_refused_by_its_length() {
+        // The ML-DSA-44 container relabelled ML-DSA-65: 2560 bytes where 4032 are due.
+        let mut relabelled = dsa_examples().remove(0).both;
+        assert_eq!(relabelled[19], 17);
+        relabelled[19] = 18;
+        assert_eq!(
+            signing_key_from_pkcs8(&relabelled).err(),
+            Some(ContainerError::InvalidKeySize { got: 2560, expected: 4032 })
+        );
     }
 
     #[test]

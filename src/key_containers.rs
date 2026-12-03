@@ -4,20 +4,26 @@
 //! These functions write and read both for ML-KEM (RFC 9935) and ML-DSA (RFC 9881), so that a
 //! key made here can be handed to another implementation and a key made elsewhere taken in.
 //!
-//! Private keys are written and read in the **seed form** only: the 64-byte seed `d || z` for
-//! ML-KEM, the 32-byte seed ξ for ML-DSA. That is the form this crate keeps in memory
+//! Private keys are written in the **seed form** only: the 64-byte seed `d || z` for ML-KEM, the
+//! 32-byte seed ξ for ML-DSA. That is the form this crate keeps in memory
 //! ([`crate::kem::DecapsulationKey`], `sign::SigningKey`), so nothing is converted.
-//! The two other forms the RFCs allow are refused:
 //!
-//! - the expanded form, because this crate has no key type for it;
-//! - the form carrying both a seed and an expanded key, because the two can disagree, and a
-//!   reader that kept one and ignored the other would accept an inconsistent key without
-//!   noticing (the RFCs print such keys as examples of what to reject).
+//! Of the three forms the RFCs allow, two are read:
+//!
+//! - the seed form;
+//! - the form carrying both a seed and an expanded key, which is what OpenSSL writes by
+//!   default. The two can disagree, and a reader that kept one and ignored the other would
+//!   accept an inconsistent key without noticing. So the expanded key is rebuilt from the seed
+//!   and compared with the one in the container: if they differ in any byte the key is refused
+//!   ([`ContainerError::SeedAndExpandedDisagree`]). What is kept is the seed.
+//!
+//! The expanded form on its own is refused, because this crate has no key type for it.
 //!
 //! Reading is strict. The input must be exactly one DER value with nothing after it, lengths
 //! in their shortest form, version 0, no algorithm parameters, no attributes, no embedded public
-//! key, and a key of the length its parameter set requires. Whatever is read back is therefore
-//! the only encoding of that key: writing it again gives the same bytes.
+//! key, and a key of the length its parameter set requires. A key read from the seed form or
+//! from a public key container is therefore the only encoding of that key: writing it again
+//! gives the same bytes. A key read from the form with both is written back in the seed form.
 //!
 //! SLH-DSA and Falcon keys are not handled here.
 //!
@@ -27,7 +33,7 @@
 use crate::kem::{DecapsulationKey, EncapsulationKey, KemAlgorithm};
 #[cfg(feature = "sign")]
 use crate::sign::{SignAlgorithm, SigningKey, VerificationKey};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Why a key container was not written or not read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -40,9 +46,14 @@ pub enum ContainerError {
     #[error("the container holds a key of another algorithm than this function reads")]
     OtherAlgorithm,
 
-    /// A private key in the expanded form, or in the form with both a seed and an expanded key.
+    /// A private key in the expanded form, without its seed.
     #[error("private key form not accepted: {0}")]
     FormNotAccepted(&'static str),
+
+    /// A private key container with both a seed and an expanded key, where the expanded key is
+    /// not the one the seed produces.
+    #[error("the seed and the expanded key in the container do not belong together")]
+    SeedAndExpandedDisagree,
 
     /// The key is not of the length its parameter set requires.
     #[error("invalid key size: got {got}, expected {expected}")]
@@ -229,8 +240,15 @@ fn read_spki(der: &[u8], arc: u8) -> Result<(u8, &[u8]), ContainerError> {
     }
 }
 
-/// Read a OneAsymmetricKey in the seed form on the given arc. Returns (last arc, seed bytes).
-fn read_pkcs8_seed(der: &[u8], arc: u8) -> Result<(u8, &[u8]), ContainerError> {
+/// The private key as its container gives it.
+enum PrivateForm<'a> {
+    Seed(&'a [u8]),
+    /// `SEQUENCE { seed OCTET STRING, expandedKey OCTET STRING }`. The two are not yet compared.
+    Both { seed: &'a [u8], expanded: &'a [u8] },
+}
+
+/// Read a OneAsymmetricKey on the given arc. Returns (last arc, the private key as given).
+fn read_pkcs8(der: &[u8], arc: u8) -> Result<(u8, PrivateForm<'_>), ContainerError> {
     let body = take_all(der, TAG_SEQUENCE, "OneAsymmetricKey")?;
     let (version, rest) = take(body, TAG_INTEGER, "version")?;
     if version != [0] {
@@ -240,10 +258,91 @@ fn read_pkcs8_seed(der: &[u8], arc: u8) -> Result<(u8, &[u8]), ContainerError> {
     // Nothing may follow the private key: no attributes, no embedded public key.
     let private_key = take_all(rest, TAG_OCTET_STRING, "privateKey")?;
     match private_key.first() {
-        Some(&TAG_SEED) => Ok((last, take_all(private_key, TAG_SEED, "seed")?)),
+        Some(&TAG_SEED) => Ok((last, PrivateForm::Seed(take_all(private_key, TAG_SEED, "seed")?))),
         Some(&TAG_OCTET_STRING) => Err(ContainerError::FormNotAccepted("expanded key without its seed")),
-        Some(&TAG_SEQUENCE) => Err(ContainerError::FormNotAccepted("seed and expanded key together")),
+        Some(&TAG_SEQUENCE) => {
+            let both = take_all(private_key, TAG_SEQUENCE, "seed and expanded key")?;
+            let (seed, rest) = take(both, TAG_OCTET_STRING, "seed")?;
+            let expanded = take_all(rest, TAG_OCTET_STRING, "expanded key")?;
+            Ok((last, PrivateForm::Both { seed, expanded }))
+        }
         _ => Err(ContainerError::Malformed("privateKey is none of the three forms")),
+    }
+}
+
+/// The seed of a private key container, once the expanded key (if the container has one) has
+/// been found to be the one that seed produces. `expand` rebuilds the expanded key of a seed.
+fn agreed_seed<'a>(
+    form: PrivateForm<'a>,
+    seed_len: usize,
+    expand: impl FnOnce(&[u8]) -> Result<Zeroizing<Vec<u8>>, ContainerError>,
+) -> Result<&'a [u8], ContainerError> {
+    match form {
+        PrivateForm::Seed(seed) => {
+            check_len(seed.len(), seed_len)?;
+            Ok(seed)
+        }
+        PrivateForm::Both { seed, expanded } => {
+            check_len(seed.len(), seed_len)?;
+            let rebuilt = expand(seed)?;
+            check_len(expanded.len(), rebuilt.len())?;
+            // Every byte is compared, whatever the first difference.
+            let differing = rebuilt.iter().zip(expanded).fold(0u8, |acc, (a, b)| acc | (a ^ b));
+            if differing != 0 {
+                return Err(ContainerError::SeedAndExpandedDisagree);
+            }
+            Ok(seed)
+        }
+    }
+}
+
+/// The expanded ML-KEM decapsulation key (FIPS 203 encoding) of a 64-byte seed, built the way
+/// [`crate::kem::decapsulate`] builds its key. Only used to check a container that carries both.
+#[allow(deprecated)] // the expanded encoding is deprecated in ml-kem; it is what the container holds
+fn kem_expanded_from_seed(algorithm: KemAlgorithm, seed: &[u8]) -> Result<Zeroizing<Vec<u8>>, ContainerError> {
+    use ml_kem::{ExpandedKeyEncoding, KeyInit, MlKem1024, MlKem512, MlKem768, Seed};
+
+    let seed: &Seed = seed
+        .try_into()
+        .map_err(|_| ContainerError::InvalidKeySize { got: seed.len(), expected: KEM_SEED_LEN })?;
+    macro_rules! expand {
+        ($P:ty) => {{
+            let dk = ml_kem::DecapsulationKey::<$P>::new(seed);
+            let mut bytes = dk.to_expanded_bytes();
+            let out = Zeroizing::new(bytes.to_vec());
+            bytes.as_mut_slice().zeroize();
+            out
+        }};
+    }
+    Ok(match algorithm {
+        KemAlgorithm::MlKem512 => expand!(MlKem512),
+        KemAlgorithm::MlKem768 => expand!(MlKem768),
+        KemAlgorithm::MlKem1024 => expand!(MlKem1024),
+    })
+}
+
+/// The expanded ML-DSA signing key (FIPS 204 encoding) of a 32-byte seed, built the way
+/// `sign::sign` builds its key. Only used to check a container that carries both.
+#[cfg(feature = "sign")]
+#[allow(deprecated)] // the expanded encoding is deprecated in ml-dsa; it is what the container holds
+fn sig_expanded_from_seed(algorithm: SignAlgorithm, seed: &[u8]) -> Result<Zeroizing<Vec<u8>>, ContainerError> {
+    fn expand<P: ml_dsa::MlDsaParams>(seed: &[u8; SIG_SEED_LEN]) -> Zeroizing<Vec<u8>> {
+        let b32 = Zeroizing::new(ml_dsa::B32::from(*seed));
+        let sk = ml_dsa::SigningKey::<P>::from_seed(&b32);
+        let mut bytes = sk.to_expanded();
+        let out = Zeroizing::new(bytes.to_vec());
+        bytes.as_mut_slice().zeroize();
+        out
+    }
+
+    let seed: &[u8; SIG_SEED_LEN] = seed
+        .try_into()
+        .map_err(|_| ContainerError::InvalidKeySize { got: seed.len(), expected: SIG_SEED_LEN })?;
+    match algorithm {
+        SignAlgorithm::MlDsa44 => Ok(expand::<ml_dsa::MlDsa44>(seed)),
+        SignAlgorithm::MlDsa65 => Ok(expand::<ml_dsa::MlDsa65>(seed)),
+        SignAlgorithm::MlDsa87 => Ok(expand::<ml_dsa::MlDsa87>(seed)),
+        _ => Err(ContainerError::AlgorithmNotHandled),
     }
 }
 
@@ -280,14 +379,16 @@ pub fn decapsulation_key_to_pkcs8(dk: &DecapsulationKey) -> Result<Zeroizing<Vec
     Ok(write_pkcs8_seed(ARC_KEM, kem_arc(dk.algorithm).0, &dk.bytes))
 }
 
-/// Read an ML-KEM decapsulation key from a PKCS #8 OneAsymmetricKey in the seed form (RFC 9935).
+/// Read an ML-KEM decapsulation key from a PKCS #8 OneAsymmetricKey (RFC 9935).
 ///
-/// The expanded form and the form with both a seed and an expanded key are refused; see the
-/// module documentation.
+/// The seed form is read as it is. The form with both a seed and an expanded key is read when
+/// the expanded key is the one the seed produces, and refused with
+/// [`ContainerError::SeedAndExpandedDisagree`] otherwise. The expanded form on its own is
+/// refused. See the module documentation.
 pub fn decapsulation_key_from_pkcs8(der: &[u8]) -> Result<DecapsulationKey, ContainerError> {
-    let (last, seed) = read_pkcs8_seed(der, ARC_KEM)?;
+    let (last, form) = read_pkcs8(der, ARC_KEM)?;
     let algorithm = kem_from_arc(last).ok_or(ContainerError::OtherAlgorithm)?;
-    check_len(seed.len(), KEM_SEED_LEN)?;
+    let seed = agreed_seed(form, KEM_SEED_LEN, |seed| kem_expanded_from_seed(algorithm, seed))?;
     Ok(DecapsulationKey { algorithm, bytes: seed.to_vec() })
 }
 
@@ -321,14 +422,16 @@ pub fn signing_key_to_pkcs8(sk: &SigningKey) -> Result<Zeroizing<Vec<u8>>, Conta
     Ok(write_pkcs8_seed(ARC_SIG, last, &sk.bytes))
 }
 
-/// Read an ML-DSA signing key from a PKCS #8 OneAsymmetricKey in the seed form (RFC 9881).
+/// Read an ML-DSA signing key from a PKCS #8 OneAsymmetricKey (RFC 9881).
 ///
-/// The expanded form and the form with both a seed and an expanded key are refused; see the
-/// module documentation.
+/// The seed form is read as it is. The form with both a seed and an expanded key is read when
+/// the expanded key is the one the seed produces, and refused with
+/// [`ContainerError::SeedAndExpandedDisagree`] otherwise. The expanded form on its own is
+/// refused. See the module documentation.
 #[cfg(feature = "sign")]
 pub fn signing_key_from_pkcs8(der: &[u8]) -> Result<SigningKey, ContainerError> {
-    let (last, seed) = read_pkcs8_seed(der, ARC_SIG)?;
+    let (last, form) = read_pkcs8(der, ARC_SIG)?;
     let algorithm = sig_from_arc(last).ok_or(ContainerError::OtherAlgorithm)?;
-    check_len(seed.len(), SIG_SEED_LEN)?;
+    let seed = agreed_seed(form, SIG_SEED_LEN, |seed| sig_expanded_from_seed(algorithm, seed))?;
     Ok(SigningKey { algorithm, bytes: seed.to_vec() })
 }

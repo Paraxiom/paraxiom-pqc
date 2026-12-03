@@ -199,17 +199,34 @@ fn ml_kem_case(alg: KemAlgorithm, name: &str) {
     ]);
     assert_eq!(d.read("ss4.bin"), ss.bytes, "{name}: our key, OpenSSL decapsulates");
 
-    // OpenSSL's default private key file holds the seed AND the expanded key. This library
-    // takes the seed form only and refuses that file by name. Recorded here so the day it
-    // changes, on either side, is noticed.
+    // OpenSSL's default private key file holds the seed AND the expanded key. It is read (the
+    // two are checked against each other), and the key read is the one whose public key
+    // OpenSSL gives for that file. One changed byte of the expanded key and it is refused.
     d.run(&["genpkey", "-algorithm", name, "-outform", "DER", "-out", "o-default.der"]);
-    let default_form = key_containers::decapsulation_key_from_pkcs8(&d.read("o-default.der"));
-    assert!(
-        matches!(default_form, Err(ContainerError::FormNotAccepted(_))),
-        "{name}: OpenSSL's default private key form: {:?}",
-        default_form.err()
+    d.run(&[
+        "pkey", "-in", "o-default.der", "-inform", "DER", "-pubout", "-outform", "DER", "-out",
+        "o-default-pub.der",
+    ]);
+    let default_file = d.read("o-default.der");
+    assert!(default_file.len() > 1000, "{name}: this is not the form with both");
+    let dk = key_containers::decapsulation_key_from_pkcs8(&default_file)
+        .unwrap_or_else(|e| panic!("{name}: OpenSSL's default private key file refused: {e:?}"));
+    let ek = key_containers::encapsulation_key_from_spki(&d.read("o-default-pub.der")).unwrap();
+    let (ct, ss) = kem::encapsulate(&ek).unwrap();
+    assert_eq!(
+        kem::decapsulate(&dk, &ct).unwrap().bytes,
+        ss.bytes,
+        "{name}: the key read from OpenSSL's default file opens what is sealed to its public key"
     );
-    println!("OPENSSL {name}: keys both ways, 4 key exchanges, containers byte for byte; default private key form refused (seed and expanded together)");
+    let mut changed = default_file.clone();
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    assert_eq!(
+        key_containers::decapsulation_key_from_pkcs8(&changed).err(),
+        Some(ContainerError::SeedAndExpandedDisagree),
+        "{name}: a changed expanded key"
+    );
+    println!("OPENSSL {name}: keys both ways, 4 key exchanges, containers byte for byte; OpenSSL's default private key file (seed and expanded together) read and checked");
 }
 
 #[test]
@@ -394,15 +411,35 @@ mod signatures {
         );
         exchange_signatures(&d, name, "p-priv.der", "p-pub.der", &kp.sk, &kp.vk);
 
-        // OpenSSL's default private key file: seed and expanded key together. Refused by name.
+        // OpenSSL's default private key file: seed and expanded key together. Read and checked;
+        // a signature by the key read verifies, here and in OpenSSL, under the public key
+        // OpenSSL gives for that file. One changed byte of the expanded key and it is refused.
         d.run(&["genpkey", "-algorithm", name, "-outform", "DER", "-out", "o-default.der"]);
-        let default_form = key_containers::signing_key_from_pkcs8(&d.read("o-default.der"));
+        d.run(&[
+            "pkey", "-in", "o-default.der", "-inform", "DER", "-pubout", "-outform", "DER", "-out",
+            "o-default-pub.der",
+        ]);
+        let default_file = d.read("o-default.der");
+        assert!(default_file.len() > 1000, "{name}: this is not the form with both");
+        let sk = key_containers::signing_key_from_pkcs8(&default_file)
+            .unwrap_or_else(|e| panic!("{name}: OpenSSL's default private key file refused: {e:?}"));
+        let vk = key_containers::verification_key_from_spki(&d.read("o-default-pub.der")).unwrap();
+        let ours = sign::sign_randomized(&sk, MSG).unwrap();
+        d.write("sig-default.bin", &ours.bytes);
+        assert!(we_verify(&vk, MSG, ours.bytes.clone(), b""), "{name}: default file, we verify");
         assert!(
-            matches!(default_form, Err(ContainerError::FormNotAccepted(_))),
-            "{name}: OpenSSL's default private key form: {:?}",
-            default_form.err()
+            openssl_verifies(&d, "o-default-pub.der", "msg.bin", "sig-default.bin", &[]),
+            "{name}: default file, OpenSSL verifies"
         );
-        println!("OPENSSL {name}: keys both ways, signatures both ways with and without context, deterministic signature byte for byte; default private key form refused (seed and expanded together)");
+        let mut changed = default_file.clone();
+        let last = changed.len() - 1;
+        changed[last] ^= 1;
+        assert_eq!(
+            key_containers::signing_key_from_pkcs8(&changed).err(),
+            Some(ContainerError::SeedAndExpandedDisagree),
+            "{name}: a changed expanded key"
+        );
+        println!("OPENSSL {name}: keys both ways, signatures both ways with and without context, deterministic signature byte for byte; OpenSSL's default private key file (seed and expanded together) read and checked");
     }
 
     #[test]
