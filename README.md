@@ -184,6 +184,14 @@ mixed types and wrong level counts, for the type codes and lengths each harness 
 Harnesses for the ML-KEM seed (decapsulation and key rebuilding) and the ML-DSA signing seed timed out and are not included. `kani/README.md` states each property, its bounds and
 what is not covered. None of them covers the cryptographic computations.
 
+`verus/` holds a Verus check of `src/lms.rs` (since 0.3.2), also outside the workspace. Verus
+reads the code that runs and proves, for every key, message and signature of any length, that
+`lms::verify_lms` and `lms::verify` do not panic and answer `true` only for a key and a
+signature of the shape RFC 8554 gives. It says nothing of what the hash functions compute, so
+nothing of whether an accepted signature is valid: the test vectors check that.
+`verus/README.md` states what is checked, what Verus is told without checking, and the planted
+faults it refuses.
+
 ## License
 
 **GPL-3.0-only**, or a **Paraxiom commercial licence**, at your option (see `LICENSING.md`).

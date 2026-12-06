@@ -18,27 +18,52 @@
 //! own (no LMS crate is used); it handles public data only and has no secret to protect, so
 //! it makes no attempt to run in constant time.
 
+// Verus (`verus/README.md`) checks this file, except the bodies of `Hash::digest` and of the
+// three byte conversions. The lines behind `verus_only`, a flag only Verus sets, are for it:
+// contracts, loop invariants and proof steps. A normal build has none of them and compiles the
+// same bodies.
+#![cfg_attr(verus_only, verifier::loop_isolation(false))]
+
 use sha2::{Digest, Sha256};
 use sha3::{
     digest::{ExtendableOutput, Update, XofReader},
     Shake256,
 };
 
+// The specification, for Verus (`src/lms_spec.rs`).
+#[cfg(verus_only)]
+#[path = "lms_spec.rs"]
+mod spec;
+#[cfg(verus_only)]
+use spec::*;
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
 /// Length of the tree identifier `I`.
+#[cfg_attr(verus_only, verus_verify)]
 const ID_LEN: usize = 16;
 /// Domain separation values of RFC 8554, section 7.1.
+#[cfg_attr(verus_only, verus_verify)]
 const D_PBLC: [u8; 2] = [0x80, 0x80];
+#[cfg_attr(verus_only, verus_verify)]
 const D_MESG: [u8; 2] = [0x81, 0x81];
+#[cfg_attr(verus_only, verus_verify)]
 const D_LEAF: [u8; 2] = [0x82, 0x82];
+#[cfg_attr(verus_only, verus_verify)]
 const D_INTR: [u8; 2] = [0x83, 0x83];
 /// HSS allows one to eight levels (RFC 8554, section 6).
+#[cfg_attr(verus_only, verus_verify)]
 const MAX_HSS_LEVELS: u32 = 8;
 /// The longest hash output of any parameter set.
+#[cfg_attr(verus_only, verus_verify)]
 const MAX_N: usize = 32;
 /// The largest number of hash chains of any parameter set (w = 1, n = 32).
+#[cfg_attr(verus_only, verus_verify)]
 const MAX_P: usize = 265;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_only, derive(Structural))]
+#[cfg_attr(verus_only, verus_verify)]
 enum HashFn {
     Sha256,
     Shake256,
@@ -46,14 +71,23 @@ enum HashFn {
 
 /// A hash function with its output length: SHA-256, SHA-256/192, SHAKE256/256, SHAKE256/192.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_only, derive(Structural))]
+#[cfg_attr(verus_only, verus_verify)]
 struct Hash {
     function: HashFn,
     n: usize,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Hash {
     /// The first `n` bytes of the hash of the concatenated parts. For SHA-256/192 that is
     /// SHA-256 with its last 8 bytes dropped (RFC 9858, section 2.1).
+    ///
+    /// Verus does not read this body. It is told that the function returns when `n` is at
+    /// most 32, and checks that every caller keeps to that; nothing is assumed about the
+    /// bytes that come back.
+    #[cfg_attr(verus_only, verus_verify(external_body))]
+    #[cfg_attr(verus_only, verus_spec(requires self.n <= MAX_N))]
     fn digest(self, parts: &[&[u8]]) -> [u8; MAX_N] {
         let mut out = [0u8; MAX_N];
         match self.function {
@@ -79,6 +113,7 @@ impl Hash {
 
 /// An LM-OTS parameter set (RFC 8554, table 1; RFC 9858, table 1).
 #[derive(Clone, Copy)]
+#[cfg_attr(verus_only, verus_verify)]
 struct Ots {
     hash: Hash,
     /// Winternitz width in bits: 1, 2, 4 or 8.
@@ -89,7 +124,15 @@ struct Ots {
     ls: u32,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Ots {
+    #[cfg_attr(verus_only, verus_spec(r =>
+        ensures
+            match r {
+                Some(ots) => ots_known(code) && ots_is(ots, code),
+                None => !ots_known(code),
+            },
+    ))]
     fn from_typecode(code: u32) -> Option<Self> {
         let (function, n) = match code {
             0x01..=0x04 => (HashFn::Sha256, 32),
@@ -117,20 +160,42 @@ impl Ots {
     }
 
     /// Length of an LM-OTS signature: type, `C`, and `p` chain values.
+    #[cfg_attr(verus_only, verus_spec(len =>
+        requires
+            self.hash.n <= MAX_N,
+            self.p <= MAX_P,
+        ensures
+            len == 4 + self.hash.n * (self.p + 1),
+            len <= 8516,
+    ))]
     fn signature_len(self) -> usize {
+        #[cfg(verus_only)]
+        proof! {
+            assert(self.hash.n * (self.p + 1) <= 32 * 266) by (nonlinear_arith)
+                requires self.hash.n <= 32, self.p <= 265;
+        }
         4 + self.hash.n * (self.p + 1)
     }
 }
 
 /// An LMS parameter set (RFC 8554, table 2; RFC 9858, table 2).
 #[derive(Clone, Copy)]
+#[cfg_attr(verus_only, verus_verify)]
 struct Lms {
     hash: Hash,
     /// Tree height.
     h: usize,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Lms {
+    #[cfg_attr(verus_only, verus_spec(r =>
+        ensures
+            match r {
+                Some(lms) => lms_known(code) && lms_is(lms, code),
+                None => !lms_known(code),
+            },
+    ))]
     fn from_typecode(code: u32) -> Option<Self> {
         let (function, n) = match code {
             0x05..=0x09 => (HashFn::Sha256, 32),
@@ -147,25 +212,99 @@ impl Lms {
     }
 
     /// Length of an LMS public key: both types, `I`, and the root.
+    #[cfg_attr(verus_only, verus_spec(len =>
+        requires
+            self.hash.n <= MAX_N,
+        ensures
+            len == 24 + self.hash.n,
+    ))]
     fn public_key_len(self) -> usize {
         8 + ID_LEN + self.hash.n
     }
 }
 
+#[cfg_attr(verus_only, verus_spec(r =>
+    ensures
+        match r {
+            Some(v) => at + 4 <= bytes@.len() && v == u32_in(bytes@, at as int),
+            None => at + 4 > bytes@.len(),
+        },
+))]
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
-    let four = bytes.get(at..at.checked_add(4)?)?;
-    Some(u32::from_be_bytes(four.try_into().ok()?))
+    let (_, from) = bytes.split_at_checked(at)?;
+    let (four, _) = from.split_at_checked(4)?;
+    #[cfg(verus_only)]
+    proof! {
+        assert(four@ =~= bytes@.subrange(at as int, at + 4));
+        assert([four[0], four[1], four[2], four[3]]@ =~= four@);
+    }
+    Some(u32_from_be([four[0], four[1], four[2], four[3]]))
+}
+
+// The three conversions below are the standard library's. Verus cannot be given a statement
+// about those directly (their signatures name a constant it does not accept), so each is
+// wrapped in a function whose body Verus does not read. It is told that they return, and for
+// the first that the same four bytes give the same number.
+
+#[cfg_attr(verus_only, verus_verify(external_body))]
+#[cfg_attr(verus_only, verus_spec(v => ensures v == be_u32(bytes@)))]
+fn u32_from_be(bytes: [u8; 4]) -> u32 {
+    u32::from_be_bytes(bytes)
+}
+
+#[cfg_attr(verus_only, verus_verify(external_body))]
+#[cfg_attr(verus_only, verus_spec)]
+fn u32_to_be(v: u32) -> [u8; 4] {
+    v.to_be_bytes()
+}
+
+#[cfg_attr(verus_only, verus_verify(external_body))]
+#[cfg_attr(verus_only, verus_spec)]
+fn u16_to_be(v: u16) -> [u8; 2] {
+    v.to_be_bytes()
 }
 
 /// The `i`-th `w`-bit digit of `s` (RFC 8554, section 3.1.3).
+#[cfg_attr(verus_only, verus_spec(digit =>
+    requires
+        w == 1 || w == 2 || w == 4 || w == 8,
+        i * w < s@.len() * 8,
+    ensures
+        w == 1 ==> digit <= 1,
+        w == 2 ==> digit <= 3,
+        w == 4 ==> digit <= 15,
+        w == 8 ==> digit <= 255,
+))]
 fn coef(s: &[u8], i: usize, w: usize) -> usize {
     let per_byte = 8 / w;
+    #[cfg(verus_only)]
+    proof! {
+        assert(w == 1 ==> per_byte == 8);
+        assert(w == 2 ==> per_byte == 4);
+        assert(w == 4 ==> per_byte == 2);
+        assert(w == 8 ==> per_byte == 1);
+        assert(1usize << 1usize == 2usize) by (bit_vector);
+        assert(1usize << 2usize == 4usize) by (bit_vector);
+        assert(1usize << 4usize == 16usize) by (bit_vector);
+        assert(1usize << 8usize == 256usize) by (bit_vector);
+        assert(forall|a: usize, m: usize| a & m <= m) by (bit_vector);
+    }
     let shift = 8 - w * (i % per_byte) - w;
     (usize::from(s[i / per_byte]) >> shift) & ((1 << w) - 1)
 }
 
 /// The parameter sets a public key names, and its `I` and root. `None` unless the key has
 /// exactly the length its types give and the two types agree on the hash.
+#[cfg_attr(verus_only, verus_spec(r =>
+    ensures
+        r matches Some((lms, ots, id, root)) ==> {
+            &&& lms_key_shape(key@)
+            &&& lms_is(lms, u32_in(key@, 0))
+            &&& ots_is(ots, u32_in(key@, 4))
+            &&& id@.len() == ID_LEN
+            &&& root@.len() == lms.hash.n
+        },
+))]
 fn parse_public_key(key: &[u8]) -> Option<(Lms, Ots, &[u8], &[u8])> {
     let lms = Lms::from_typecode(u32_at(key, 0)?)?;
     let ots = Ots::from_typecode(u32_at(key, 4)?)?;
@@ -177,9 +316,15 @@ fn parse_public_key(key: &[u8]) -> Option<(Lms, Ots, &[u8], &[u8])> {
 
 /// Length of the LMS signature that starts `sig`, read from the types it carries. Used to cut
 /// an HSS signature into its parts; [`verify_lms`] then checks those types against the key.
+#[cfg_attr(verus_only, verus_spec)]
 fn lms_signature_len(sig: &[u8]) -> Option<usize> {
     let ots = Ots::from_typecode(u32_at(sig, 4)?)?;
     let lms = Lms::from_typecode(u32_at(sig, 4 + ots.signature_len())?)?;
+    #[cfg(verus_only)]
+    proof! {
+        assert(lms.hash.n * lms.h <= 32 * 25) by (nonlinear_arith)
+            requires lms.hash.n <= 32, lms.h <= 25;
+    }
     Some(8 + ots.signature_len() + lms.hash.n * lms.h)
 }
 
@@ -188,12 +333,22 @@ fn lms_signature_len(sig: &[u8]) -> Option<usize> {
 ///
 /// `false` for anything that is not a valid signature of `message` under `public_key`,
 /// malformed or wrong-length input included.
+#[cfg_attr(verus_only, verus_spec(accepted =>
+    ensures
+        accepted ==> lms_shape(public_key@, signature@),
+))]
 pub fn verify_lms(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    lms_root_candidate(public_key, message, signature)
-        .is_some_and(|(candidate, root)| candidate[..root.len()] == *root)
+    match lms_root_candidate(public_key, message, signature) {
+        Some((candidate, root)) => candidate[..root.len()] == *root,
+        None => false,
+    }
 }
 
 /// The tree root the signature leads to, with the root the key holds.
+#[cfg_attr(verus_only, verus_spec(r =>
+    ensures
+        r matches Some((_, root)) ==> lms_shape(public_key@, signature@) && root@.len() <= MAX_N,
+))]
 fn lms_root_candidate<'a>(
     public_key: &'a [u8],
     message: &[u8],
@@ -202,6 +357,30 @@ fn lms_root_candidate<'a>(
     let (lms, ots, id, root) = parse_public_key(public_key)?;
     let hash = lms.hash;
     let n = hash.n;
+    // For Verus: the products used below, and the powers of two the shifts give.
+    #[cfg(verus_only)]
+    proof! {
+        assert(n == 24 || n == 32);
+        assert(ots.hash.n == n);
+        assert(n * (ots.p + 1) == ots.p * n + n && 0 <= ots.p * n <= 265 * 32) by (nonlinear_arith)
+            requires 0 <= ots.p <= 265, 0 <= n <= 32;
+        assert(n * lms.h == lms.h * n && 0 <= lms.h * n <= 25 * 32) by (nonlinear_arith)
+            requires 0 <= n <= 32, 0 <= lms.h <= 25;
+        assert(1u64 << 5u64 == 32u64) by (bit_vector);
+        assert(1u64 << 10u64 == 1024u64) by (bit_vector);
+        assert(1u64 << 15u64 == 32768u64) by (bit_vector);
+        assert(1u64 << 20u64 == 1048576u64) by (bit_vector);
+        assert(1u64 << 25u64 == 33554432u64) by (bit_vector);
+        assert(1u32 << 5u32 == 32u32) by (bit_vector);
+        assert(1u32 << 10u32 == 1024u32) by (bit_vector);
+        assert(1u32 << 15u32 == 32768u32) by (bit_vector);
+        assert(1u32 << 20u32 == 1048576u32) by (bit_vector);
+        assert(1u32 << 25u32 == 33554432u32) by (bit_vector);
+        assert(1usize << 1usize == 2usize) by (bit_vector);
+        assert(1usize << 2usize == 4usize) by (bit_vector);
+        assert(1usize << 4usize == 16usize) by (bit_vector);
+        assert(1usize << 8usize == 256usize) by (bit_vector);
+    }
 
     // u32 q || LM-OTS signature (u32 type || C || y[0..p]) || u32 LMS type || path[0..h]
     let q = u32_at(signature, 0)?;
@@ -218,28 +397,101 @@ fn lms_root_candidate<'a>(
     let c = &signature[8..8 + n];
     let y = &signature[8 + n..lms_type_at];
     let path = &signature[lms_type_at + 4..];
-    let q_bytes = q.to_be_bytes();
+    let q_bytes = u32_to_be(q);
 
     // LM-OTS public key candidate (algorithm 4b).
     let mut q_and_checksum = [0u8; MAX_N + 2];
     q_and_checksum[..n].copy_from_slice(&hash.digest(&[id, &q_bytes, &D_MESG, c, message])[..n]);
     let digits = n * 8 / ots.w;
     let max_digit = (1usize << ots.w) - 1;
-    let sum: usize = (0..digits)
-        .map(|i| max_digit - coef(&q_and_checksum[..n], i, ots.w))
-        .sum();
+    // For Verus: how many digits the hash has, and that every chain has a digit to read.
+    #[cfg(verus_only)]
+    proof! {
+        assert(ots.w == 1 || ots.w == 2 || ots.w == 4 || ots.w == 8);
+        if ots.w == 1 {
+            assert(n * 8 / 1 == 8 * n);
+        }
+        if ots.w == 2 {
+            assert(n * 8 / 2 == 4 * n);
+        }
+        if ots.w == 4 {
+            assert(n * 8 / 4 == 2 * n);
+        }
+        if ots.w == 8 {
+            assert(n * 8 / 8 == n);
+        }
+        assert(ots.w == 1 ==> digits == 8 * n && max_digit == 1 && ots.p <= 8 * (n + 2));
+        assert(ots.w == 2 ==> digits == 4 * n && max_digit == 3 && 2 * ots.p <= 8 * (n + 2));
+        assert(ots.w == 4 ==> digits == 2 * n && max_digit == 15 && 4 * ots.p <= 8 * (n + 2));
+        assert(ots.w == 8 ==> digits == n && max_digit == 255 && 8 * ots.p <= 8 * (n + 2));
+    }
+    let mut sum: usize = 0;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            ots.w == 1 ==> sum <= i,
+            ots.w == 2 ==> sum <= 3 * i,
+            ots.w == 4 ==> sum <= 15 * i,
+            ots.w == 8 ==> sum <= 255 * i,
+    ))]
+    for i in 0..digits {
+        #[cfg(verus_only)]
+        proof! {
+            assert(i * ots.w < n * 8) by (nonlinear_arith)
+                requires
+                    0 <= i < digits,
+                    ots.w == 1 && digits == 8 * n || ots.w == 2 && digits == 4 * n
+                        || ots.w == 4 && digits == 2 * n || ots.w == 8 && digits == n,
+            ;
+        }
+        sum += max_digit - coef(&q_and_checksum[..n], i, ots.w);
+    }
     // The sum is at most 265 * 1 or 34 * 255, and its shifted value fits 16 bits by design.
-    let checksum = (sum << ots.ls) as u16;
-    q_and_checksum[n..n + 2].copy_from_slice(&checksum.to_be_bytes());
+    // For Verus, which is asked to check that below: the largest sum of each parameter set,
+    // shifted.
+    #[cfg(verus_only)]
+    proof! {
+        assert(forall|x: usize| x <= 256 ==> (x << 7usize) <= 65535usize) by (bit_vector);
+        assert(forall|x: usize| x <= 192 ==> (x << 8usize) <= 65535usize) by (bit_vector);
+        assert(forall|x: usize| x <= 384 ==> (x << 6usize) <= 65535usize) by (bit_vector);
+        assert(forall|x: usize| x <= 960 ==> (x << 4usize) <= 65535usize) by (bit_vector);
+        assert(forall|x: usize| (x << 0usize) == x) by (bit_vector);
+    }
+    let shifted = sum << ots.ls;
+    #[cfg(verus_only)]
+    proof! {
+        assert(shifted <= 0xFFFF);
+    }
+    let checksum = shifted as u16;
+    q_and_checksum[n..n + 2].copy_from_slice(&u16_to_be(checksum));
 
     let mut chain_ends = [0u8; MAX_P * MAX_N];
     for i in 0..ots.p {
+        // For Verus: where chain `i` starts and ends, and that it has a digit to read.
+        #[cfg(verus_only)]
+        proof! {
+            assert(0 <= i * n && i * n + n == (i + 1) * n && (i + 1) * n <= ots.p * n) by (nonlinear_arith)
+                requires 0 <= i < ots.p, 0 <= n;
+            assert(i * ots.w < (n + 2) * 8) by (nonlinear_arith)
+                requires
+                    0 <= i < ots.p,
+                    ots.w == 1 && ots.p <= 8 * (n + 2) || ots.w == 2 && 2 * ots.p <= 8 * (n + 2)
+                        || ots.w == 4 && 4 * ots.p <= 8 * (n + 2) || ots.w == 8 && 8 * ots.p <= 8 * (n + 2),
+            ;
+        }
         let a = coef(&q_and_checksum[..n + 2], i, ots.w);
         let mut tmp = [0u8; MAX_N];
         tmp[..n].copy_from_slice(&y[i * n..(i + 1) * n]);
         // p is at most 265 and j at most 254: both casts keep their value.
-        let chain = (i as u16).to_be_bytes();
+        #[cfg(verus_only)]
+        proof! {
+            assert(i <= 0xFFFF);
+        }
+        let chain = u16_to_be(i as u16);
         for j in a..max_digit {
+            #[cfg(verus_only)]
+            proof! {
+                assert(j <= 0xFF);
+            }
             tmp = hash.digest(&[id, &q_bytes, &chain, &[j as u8], &tmp[..n]]);
         }
         chain_ends[i * n..(i + 1) * n].copy_from_slice(&tmp[..n]);
@@ -248,9 +500,16 @@ fn lms_root_candidate<'a>(
 
     // Up the tree from leaf q to the root (algorithm 6a).
     let mut node = (1u32 << lms.h) + q;
-    let mut tmp = hash.digest(&[id, &node.to_be_bytes(), &D_LEAF, &kc[..n]]);
-    for sibling in path.chunks_exact(n) {
-        let parent = (node / 2).to_be_bytes();
+    let mut tmp = hash.digest(&[id, &u32_to_be(node), &D_LEAF, &kc[..n]]);
+    for level in 0..lms.h {
+        // For Verus: where the sibling of this level starts and ends.
+        #[cfg(verus_only)]
+        proof! {
+            assert(0 <= level * n && level * n + n == (level + 1) * n && (level + 1) * n <= lms.h * n) by (nonlinear_arith)
+                requires 0 <= level < lms.h, 0 <= n;
+        }
+        let sibling = &path[level * n..(level + 1) * n];
+        let parent = u32_to_be(node / 2);
         tmp = if node % 2 == 1 {
             hash.digest(&[id, &parent, &D_INTR, sibling, &tmp[..n]])
         } else {
@@ -270,28 +529,55 @@ fn lms_root_candidate<'a>(
 ///
 /// `false` for anything that is not a valid signature of `message` under `public_key`:
 /// malformed or wrong-length input, a level count other than the key's, trailing bytes.
+#[cfg_attr(verus_only, verus_spec(accepted =>
+    ensures
+        accepted ==> hss_shape(public_key@, signature@),
+))]
 pub fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
     hss_verify(public_key, message, signature).unwrap_or(false)
 }
 
+#[cfg_attr(verus_only, verus_spec(r =>
+    ensures
+        r == Some(true) ==> hss_shape(public_key@, signature@),
+))]
 fn hss_verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> Option<bool> {
     let levels = u32_at(public_key, 0)?;
     if !(1..=MAX_HSS_LEVELS).contains(&levels) || u32_at(signature, 0)? != levels - 1 {
         return None;
     }
-    let mut key = public_key.get(4..)?;
-    let mut rest = signature.get(4..)?;
-    for _ in 1..levels {
+    // Both have at least four bytes: the two numbers were just read from them.
+    let mut key = &public_key[4..];
+    let mut rest = &signature[4..];
+    // For Verus: if what is left has the right shape for the levels left, the whole has.
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            hss_levels_shape(key@, rest@, (levels - _level) as nat) ==> hss_levels_shape(
+                public_key@.skip(4),
+                signature@.skip(4),
+                (levels - 1) as nat,
+            ),
+    ))]
+    for _level in 1..levels {
         let sig_len = lms_signature_len(rest)?;
-        let sig = rest.get(..sig_len)?;
-        rest = &rest[sig_len..];
-        let next_len = Lms::from_typecode(u32_at(rest, 0)?)?.public_key_len();
-        let next_key = rest.get(..next_len)?;
-        rest = &rest[next_len..];
+        let (sig, after) = rest.split_at_checked(sig_len)?;
+        let next_len = Lms::from_typecode(u32_at(after, 0)?)?.public_key_len();
+        let (next_key, after_key) = after.split_at_checked(next_len)?;
         if !verify_lms(key, next_key, sig) {
             return Some(false);
         }
+        // For Verus: this level is cut where the shape says, so the rest decides.
+        #[cfg(verus_only)]
+        proof! {
+            assert(sig@ =~= rest@.subrange(0, sig_len as int));
+            assert(after@.subrange(0, 4) =~= rest@.subrange(sig_len as int, sig_len + 4));
+            assert(next_key@ =~= rest@.subrange(sig_len as int, sig_len + next_len));
+            assert(after_key@ =~= rest@.skip(sig_len + next_len));
+            assert(hss_levels_shape(next_key@, after_key@, (levels - _level - 1) as nat)
+                ==> hss_levels_shape(key@, rest@, (levels - _level) as nat));
+        }
         key = next_key;
+        rest = after_key;
     }
     Some(verify_lms(key, message, rest))
 }

@@ -57,14 +57,42 @@ dependency graph.
   and the ML-KEM seed length in `kem::encapsulation_key`, whose harness timed out and was
   removed.
 
+### Verus on the LMS and HSS code
+
+Verus, a program verifier for Rust, checks `src/lms.rs` for every key, message and signature
+of any length (`verus/`, outside the workspace like `kani/` and `fuzz/`; `verus/README.md`
+says what is checked, what is not, and what Verus is told without checking).
+
+- Checked: `lms::verify_lms` and `lms::verify` do not panic (no index or slice out of range,
+  no overflow, no shift out of range), their three narrowing casts keep their value, and they
+  answer `true` only
+  for a key and a signature of the shape RFC 8554 gives, for HSS at every one of the 1 to 8
+  levels. The specification is `src/lms_spec.rs`, with the tables of the two RFCs written out
+  a second time.
+- Not checked: what the hash functions compute, and so whether an accepted signature is a
+  valid one. The RFC test vectors and the second implementation in `tests/lms.rs` check that.
+  Verus does not read the body of `Hash::digest`; it is told that it returns.
+- Verus's line on 2026-12-06: 63 verified, 0 errors. `verus/planted_changes.py` plants 32
+  faults in a copy of the code and 18 false statements: Verus refuses each. It accepts 3
+  faults in what is hashed, as expected, and `tests/lms.rs` fails on each of those.
+- `src/lms.rs` carries the contracts and proof steps behind `verus_only`, a flag only Verus
+  sets; a normal build compiles the same bodies without them (`Cargo.toml` declares the flag
+  so that the compiler does not warn). Six places were rewritten so that Verus could read
+  them, with the same behaviour: the reading of a 4-byte number, the three byte conversions,
+  the result match in `verify_lms`, the checksum sum, the walk up the path, and the cutting of
+  an HSS signature into levels; the shifted checksum has a name before it is cut to 16 bits. The tests, the `lms_verify` fuzz target and the Kani harnesses
+  were rerun on the result.
+- No dependency is added to the library: `vstd` is a dependency of `verus/` only.
+
 ### Not in this change
 
 - XMSS (RFC 8391). The pure-Rust `xmss` crate is a first pre-release on the previous
   generation of the hash crates.
 - No known-answer test for SHAKE256 at widths 1 and 2, for SHA-256/192 at widths 1 and 2, or
   for height 25: the RFCs print none and `lms-signature` cannot make them.
-- No Lean statement, no Verus proof, no timing measurement (verification handles public data
-  only). Not externally audited, like the rest of the crate.
+- No Lean statement, and no proof of what the hash computations give (see the Verus section
+  above for what is proved). No timing measurement (verification handles public data only).
+  Not externally audited, like the rest of the crate.
 - `sign::SignAlgorithm` has no LMS variant: `sign` is for key pairs this crate can make.
 
 ## 0.3.1 (2026-12-01)
