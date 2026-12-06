@@ -169,14 +169,19 @@ builds, where one signature takes about a minute and several seconds respectivel
 
 `fuzz/` holds cargo-fuzz targets for the byte-parsing and verification entry points
 (`kem::encapsulate`, `kem::decapsulate`, `sign::verify` for each scheme except SLH-DSA-SHAKE-256f, which has no target yet, `falcon::verify`, the
-signing functions on arbitrary key bytes, and the combiner). It is a separate workspace: libFuzzer
+signing functions on arbitrary key bytes, the combiner, `sign::verification_key` and
+`kem::encapsulation_key` on arbitrary private-key bytes, and `lms::verify` with
+`lms::verify_lms`). It is a separate workspace: libFuzzer
 is C++ and never enters this crate's dependency graph. Run with a nightly toolchain from `fuzz/`:
 `cargo +nightly fuzz run <target> -- -max_total_time=<seconds>`.
 
 `kani/` holds Kani bounded model-checking harnesses, also outside the workspace: wrong-length
 Falcon keys, ML-DSA signatures and SLH-DSA keys are refused (for the lengths each harness
 lists), the combiner's policy rules, and what `zeroize()` leaves in the secret types' buffers.
-Harnesses for the ML-KEM seed and the ML-DSA signing seed timed out and are not included. `kani/README.md` states each property, its bounds and
+Since 0.3.2 also: `sign::verification_key` refuses signing keys of wrong lengths, and
+`lms::verify_lms` and `lms::verify` refuse keys and signatures of the wrong length, unknown or
+mixed types and wrong level counts, for the type codes and lengths each harness lists.
+Harnesses for the ML-KEM seed (decapsulation and key rebuilding) and the ML-DSA signing seed timed out and are not included. `kani/README.md` states each property, its bounds and
 what is not covered. None of them covers the cryptographic computations.
 
 ## License

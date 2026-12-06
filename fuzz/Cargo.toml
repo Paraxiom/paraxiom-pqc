@@ -13,11 +13,12 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-paraxiom-pqc = { path = "..", features = ["sign", "combiner"] }
+paraxiom-pqc = { path = "..", features = ["sign", "combiner", "lms-verify"] }
 # slh_dsa_roundtrip derives its key pair from the input with FIPS 205 key generation: OSS Verify
 # allows no OS random source. Same vendored crate and version as the library.
 slh-dsa = { package = "paraxiom-slh-dsa", version = "=0.2.0-rc.4", path = "../vendor/slh-dsa-patch" }
-# The combiner target recomputes the documented encoding's hash independently.
+# The combiner target recomputes the documented encoding's hash independently; the two
+# rebuild_* targets recompute the seed part (rho) of ML-KEM and ML-DSA public keys with it.
 sha3 = "0.11"
 
 # Its own workspace, so that the library's workspace never includes it.
@@ -93,6 +94,27 @@ bench = false
 [[bin]]
 name = "slh_dsa_roundtrip"
 path = "fuzz_targets/slh_dsa_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rebuild_verification_key"
+path = "fuzz_targets/rebuild_verification_key.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rebuild_encapsulation_key"
+path = "fuzz_targets/rebuild_encapsulation_key.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lms_verify"
+path = "fuzz_targets/lms_verify.rs"
 test = false
 doc = false
 bench = false

@@ -34,14 +34,37 @@
 - Property tests: arbitrary bytes, and well-formed keys and signatures with arbitrary
   content, are refused without a panic.
 
+### Fuzz targets and Kani harnesses
+
+Outside the library's workspace, as before: nothing here changes the library or its
+dependency graph.
+
+- Three cargo-fuzz targets (`fuzz/`): `lms_verify` (acceptance only for a key and signature
+  of the shape RFC 8554 gives them, checked from the RFC tables written independently;
+  one-level HSS equals bare LMS), `rebuild_verification_key` and `rebuild_encapsulation_key`
+  for the two functions of 0.3.1 (lengths, labels, the rho that the seed gives computed
+  independently, the stored SLH-DSA public key, a signature round trip for ML-DSA and
+  SLH-DSA). Ten minutes each on 2026-12-06: 350,994, 55,844 and 996,743 runs, no failure. Six
+  one-line changes to a copy of the library each made the matching target abort
+  (`fuzz/README.md`).
+- Eleven Kani harnesses (`kani/`): `lms::verify_lms` and `lms::verify` refuse, without a
+  panic, keys and signatures of the wrong length, unknown types, types of different hashes
+  and level counts outside 1 to 8, with symbolic contents, for the type codes and lengths
+  each harness lists (8 harnesses); `sign::verification_key` refuses ML-DSA, SLH-DSA and
+  Falcon signing keys of the wrong lengths listed (3 harnesses). `kani/README.md` gives the
+  bounds.
+- Not proved: anything about a key and signature of the right shape (the hash computation),
+  and the ML-KEM seed length in `kem::encapsulation_key`, whose harness timed out and was
+  removed.
+
 ### Not in this change
 
 - XMSS (RFC 8391). The pure-Rust `xmss` crate is a first pre-release on the previous
   generation of the hash crates.
 - No known-answer test for SHAKE256 at widths 1 and 2, for SHA-256/192 at widths 1 and 2, or
   for height 25: the RFCs print none and `lms-signature` cannot make them.
-- No fuzz target, no Kani harness, no Lean statement, no timing measurement (verification
-  handles public data only). Not externally audited, like the rest of the crate.
+- No Lean statement, no Verus proof, no timing measurement (verification handles public data
+  only). Not externally audited, like the rest of the crate.
 - `sign::SignAlgorithm` has no LMS variant: `sign` is for key pairs this crate can make.
 
 ## 0.3.1 (2026-12-01)
