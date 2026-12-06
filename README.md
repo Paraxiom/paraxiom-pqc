@@ -62,6 +62,11 @@ let key = policy.combine(
   Borrow it, clone it, or take it with `std::mem::take(&mut key.bytes)`.
 - `kem::DecapsulationKey.bytes` is the 64-byte FIPS 203 seed `d || z` for all three parameter
   sets. An ML-DSA `sign::SigningKey` holds the 32-byte FIPS 204 seed.
+- `sign::verification_key` and `kem::encapsulation_key` rebuild the public key from the private
+  one (since 0.3.1). Use them when a private key arrives with a public key you did not compute
+  (an import, a backup, a key migration): rebuild and compare before accepting the pair. For
+  ML-DSA and ML-KEM this is also how to get a key pair from a seed made elsewhere. An SLH-DSA
+  key whose stored PK.root is not the one its seeds give is refused.
 - The `qrng` feature conditions entropy from a `qrng::QuantumSource` that you implement over your
   hardware. The crate ships no source.
 

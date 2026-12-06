@@ -132,6 +132,9 @@ fn ml_kem_keygen_matches_acvp() {
             algorithm: alg,
             bytes: seed.clone(),
         };
+        let rebuilt = kem::encapsulation_key(&dk_w).unwrap();
+        assert_eq!(rebuilt.algorithm, alg, "tc {tc}");
+        assert_eq!(rebuilt.bytes, ek, "tc {tc}: ek rebuilt from the seed");
         let (ct, ss) = kem::encapsulate(&ek_w).unwrap();
         let ss2 = kem::decapsulate(&dk_w, &ct).unwrap();
         assert_eq!(ss.bytes, ss2.bytes, "tc {tc}: round trip");
@@ -388,6 +391,20 @@ mod signatures {
             let alg = ml_dsa_alg(g["parameterSet"].as_str().unwrap());
             ml_dsa_call!(alg, keygen_backend(t));
 
+            // Every vector: the public API rebuilds NIST's pk from NIST's seed.
+            let rebuilt = sign::verification_key(&SigningKey {
+                algorithm: alg,
+                bytes: unhex(&t["seed"]),
+            })
+            .unwrap();
+            assert_eq!(rebuilt.algorithm, alg, "tc {}", t["tcId"]);
+            assert_eq!(
+                rebuilt.bytes,
+                unhex(&t["pk"]),
+                "tc {}: pk rebuilt from the seed",
+                t["tcId"]
+            );
+
             // One key per parameter set through the public API (the kernel is slow in debug
             // builds).
             if first_of_set.insert(format!("{alg:?}")) {
@@ -641,6 +658,23 @@ mod signatures {
                 "tc {}",
                 t["tcId"]
             );
+            // The public API rebuilds NIST's pk from NIST's sk, and refuses the same key with
+            // one bit changed in SK.seed (the root no longer follows) or in the stored PK.root.
+            let rebuilt = sign::verification_key(&SigningKey {
+                algorithm: alg,
+                bytes: nist_sk.clone(),
+            })
+            .unwrap();
+            assert_eq!(rebuilt.bytes, nist_pk, "tc {}: pk rebuilt", t["tcId"]);
+            for at in [0, nist_sk.len() - 1] {
+                let mut bad = nist_sk.clone();
+                bad[at] ^= 1;
+                let refused = sign::verification_key(&SigningKey {
+                    algorithm: alg,
+                    bytes: bad,
+                });
+                assert!(refused.is_err(), "tc {}: byte {at} changed", t["tcId"]);
+            }
             if alg == SignAlgorithm::SlhDsaShake128f && wrapper < 2 {
                 wrapper += 1;
                 let sig = sign::sign(

@@ -140,12 +140,31 @@ proptest! {
         prop_assert_eq!(kp.dk.algorithm, alg);
         let seed: [u8; 64] = kp.dk.bytes.as_slice().try_into().unwrap();
         prop_assert_eq!(&kp.ek.bytes, &ek_from_seed(alg, &seed));
+        prop_assert_eq!(&kem::encapsulation_key(&kp.dk).unwrap().bytes, &kp.ek.bytes);
         let (ct1, ss1) = kem::encapsulate(&kp.ek).unwrap();
         let (ct2, ss2) = kem::encapsulate(&kp.ek).unwrap();
         prop_assert_ne!(&ct1.bytes, &ct2.bytes);
         prop_assert_ne!(&ss1.bytes, &ss2.bytes);
         prop_assert_eq!(&kem::decapsulate(&kp.dk, &ct1).unwrap().bytes, &ss1.bytes);
         prop_assert_eq!(&kem::decapsulate(&kp.dk, &ct2).unwrap().bytes, &ss2.bytes);
+    }
+
+    /// `kem::encapsulation_key` rebuilds, from any 64-byte seed, the encapsulation key the
+    /// backend derives from it, and refuses a seed of any other length.
+    #[test]
+    fn kem_encapsulation_key_from_any_seed(
+        alg in kem_alg(),
+        seed in any::<[u8; 64]>(),
+        len in 0usize..130,
+    ) {
+        let (ek, dk) = kem_pair(alg, seed);
+        let rebuilt = kem::encapsulation_key(&dk).unwrap();
+        prop_assert_eq!(rebuilt.algorithm, alg);
+        prop_assert_eq!(&rebuilt.bytes, &ek.bytes);
+        if len != 64 {
+            let wrong = DecapsulationKey { algorithm: alg, bytes: vec![7u8; len] };
+            prop_assert!(kem::encapsulation_key(&wrong).is_err());
+        }
     }
 
     /// Implicit rejection: a ciphertext with any byte changed decapsulates, without an error
@@ -499,6 +518,7 @@ mod signatures {
         ) {
             let sk = SigningKey { algorithm: alg, bytes: seed.to_vec() };
             let vk = VerificationKey { algorithm: alg, bytes: ml_dsa_vk(alg, &seed) };
+            prop_assert_eq!(&sign::verification_key(&sk).unwrap().bytes, &vk.bytes);
             let hedged = sign::sign(&sk, &msg).unwrap();
             let randomized = sign::sign_randomized(&sk, &msg).unwrap();
             let det = sign::sign_deterministic_dangerous(&sk, &msg).unwrap();

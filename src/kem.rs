@@ -107,6 +107,48 @@ fn keypair_from_seed(algorithm: KemAlgorithm, seed: &mut ml_kem::Seed, ek: Vec<u
     }
 }
 
+/// Rebuild the encapsulation key that belongs to a decapsulation key.
+///
+/// `dk.bytes` is the 64-byte seed `d || z`; the result is the encapsulation key that
+/// ML-KEM.KeyGen_internal(d, z) of FIPS 203 gives for it, the same bytes [`keypair`] returns as
+/// `ek`. A seed of another length is an error.
+///
+/// This is what a module needs when it takes in a private key that arrives with a public key
+/// it did not compute itself (an import, a backup, a key migration): rebuild the public key
+/// from the private one and compare it, byte for byte, with the one that was announced.
+///
+/// The work is that of key generation. The backend key built on the way clears itself on drop.
+pub fn encapsulation_key(dk: &DecapsulationKey) -> Result<EncapsulationKey, PqcError> {
+    use ml_kem::{KeyExport, KeyInit, MlKem1024, MlKem512, MlKem768, Seed};
+
+    let seed: &Seed = dk
+        .bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| PqcError::InvalidKeySize {
+            got: dk.bytes.len(),
+            expected: 64,
+        })?;
+    let bytes = match dk.algorithm {
+        KemAlgorithm::MlKem512 => ml_kem::DecapsulationKey::<MlKem512>::new(seed)
+            .encapsulation_key()
+            .to_bytes()
+            .to_vec(),
+        KemAlgorithm::MlKem768 => ml_kem::DecapsulationKey::<MlKem768>::new(seed)
+            .encapsulation_key()
+            .to_bytes()
+            .to_vec(),
+        KemAlgorithm::MlKem1024 => ml_kem::DecapsulationKey::<MlKem1024>::new(seed)
+            .encapsulation_key()
+            .to_bytes()
+            .to_vec(),
+    };
+    Ok(EncapsulationKey {
+        algorithm: dk.algorithm,
+        bytes,
+    })
+}
+
 /// Copies the backend's shared key into a [`SharedSecret`] and clears the backend copy.
 fn shared_secret(ss: &mut ml_kem::SharedKey) -> SharedSecret {
     let out = SharedSecret { bytes: ss.to_vec() };
