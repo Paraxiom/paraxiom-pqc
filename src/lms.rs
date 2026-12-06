@@ -18,8 +18,8 @@
 //! own (no LMS crate is used); it handles public data only and has no secret to protect, so
 //! it makes no attempt to run in constant time.
 
-// Verus (`verus/README.md`) checks this file, except the bodies of `Hash::digest` and of the
-// three byte conversions. The lines behind `verus_only`, a flag only Verus sets, are for it:
+// Verus (`verus/README.md`) checks this file, except the bodies of nine one-line functions: the
+// six calls into the hash crates and the three byte conversions. The lines behind `verus_only`, a flag only Verus sets, are for it:
 // contracts, loop invariants and proof steps. A normal build has none of them and compiles the
 // same bodies.
 
@@ -80,17 +80,20 @@ struct Hash {
 #[cfg_attr(verus_only, verus_verify)]
 impl Hash {
     /// The first `n` bytes of the hash of the concatenated parts. For SHA-256/192 that is
-    /// SHA-256 with its last 8 bytes dropped (RFC 9858, section 2.1).
+    /// SHA-256 with its last 8 bytes dropped (RFC 9858, section 2.1). The bytes after the
+    /// first `n` are zero.
     ///
-    /// Verus does not read this body. It is told that the function returns when `n` is at
-    /// most 32 (and checks that every caller keeps to that), and that for four or five parts
-    /// its first `n` bytes depend only on the hash function, on `n` and on the parts put end
-    /// to end. Nothing is assumed about what those bytes are.
-    #[cfg_attr(verus_only, verus_verify(external_body))]
+    /// Verus checks that every part is taken, once and in order, by the hash function this
+    /// parameter set names, and that the output is cut as the RFC says.
     #[cfg_attr(verus_only, verus_spec(out =>
         requires
             self.n <= MAX_N,
         ensures
+            out@.subrange(0, self.n as int) == hash_of(
+                is_shake(self),
+                self.n as int,
+                joined(parts@),
+            ),
             parts@.len() == 4 ==> out@.subrange(0, self.n as int) == hash_of(
                 is_shake(self),
                 self.n as int,
@@ -104,25 +107,96 @@ impl Hash {
     ))]
     fn digest(self, parts: &[&[u8]]) -> [u8; MAX_N] {
         let mut out = [0u8; MAX_N];
+        #[cfg(verus_only)]
+        proof! {
+            reveal(hash_of);
+            assert(parts@.take(parts@.len() as int) =~= parts@);
+            if parts@.len() == 4 {
+                joined_4(parts@);
+            }
+            if parts@.len() == 5 {
+                joined_5(parts@);
+            }
+        }
         match self.function {
             HashFn::Sha256 => {
-                let mut h = Sha256::new();
+                let mut h = sha256_start();
+                #[cfg_attr(verus_only, verus_spec(iter =>
+                    invariant
+                        sha256_taken(h) == joined(parts@.take(iter.index())),
+                ))]
                 for part in parts {
-                    Digest::update(&mut h, part);
+                    #[cfg(verus_only)]
+                    proof! {
+                        assert(parts@.take(iter.index() + 1).drop_last() =~= parts@.take(iter.index()));
+                    }
+                    sha256_take(&mut h, part);
                 }
-                out.copy_from_slice(&h.finalize());
-                out[self.n..].fill(0);
+                out[..self.n].copy_from_slice(&sha256_finish(h)[..self.n]);
             }
             HashFn::Shake256 => {
-                let mut h = Shake256::default();
+                let mut h = shake256_start();
+                #[cfg_attr(verus_only, verus_spec(iter =>
+                    invariant
+                        shake256_taken(h) == joined(parts@.take(iter.index())),
+                ))]
                 for part in parts {
-                    Update::update(&mut h, part);
+                    #[cfg(verus_only)]
+                    proof! {
+                        assert(parts@.take(iter.index() + 1).drop_last() =~= parts@.take(iter.index()));
+                    }
+                    shake256_take(&mut h, part);
                 }
-                h.finalize_xof().read(&mut out[..self.n]);
+                shake256_finish(h, &mut out[..self.n]);
             }
         }
         out
     }
+}
+
+// The six functions below are the calls into the two hash crates, one call each. Verus does not
+// read their bodies. It is told that a new hasher has taken nothing, that taking a part adds
+// it after what was taken before, and that the output depends only on what was taken (and,
+// for SHAKE256, on how many bytes are asked for). Nothing is assumed about what the output is.
+
+#[cfg_attr(verus_only, verus_verify(external_body))]
+#[cfg_attr(verus_only, verus_spec(h => ensures sha256_taken(h) == Seq::<u8>::empty()))]
+fn sha256_start() -> Sha256 {
+    Sha256::new()
+}
+
+#[cfg_attr(verus_only, verus_verify(external_body))]
+#[cfg_attr(verus_only, verus_spec(ensures sha256_taken(*final(h)) == sha256_taken(*old(h)) + part@))]
+fn sha256_take(h: &mut Sha256, part: &[u8]) {
+    Digest::update(h, part);
+}
+
+#[cfg_attr(verus_only, verus_verify(external_body))]
+#[cfg_attr(verus_only, verus_spec(out => ensures out@ == sha256_of(sha256_taken(h))))]
+fn sha256_finish(h: Sha256) -> [u8; 32] {
+    h.finalize().into()
+}
+
+#[cfg_attr(verus_only, verus_verify(external_body))]
+#[cfg_attr(verus_only, verus_spec(h => ensures shake256_taken(h) == Seq::<u8>::empty()))]
+fn shake256_start() -> Shake256 {
+    Shake256::default()
+}
+
+#[cfg_attr(verus_only, verus_verify(external_body))]
+#[cfg_attr(verus_only, verus_spec(ensures shake256_taken(*final(h)) == shake256_taken(*old(h)) + part@))]
+fn shake256_take(h: &mut Shake256, part: &[u8]) {
+    Update::update(h, part);
+}
+
+#[cfg_attr(verus_only, verus_verify(external_body))]
+#[cfg_attr(verus_only, verus_spec(
+    ensures
+        final(out)@.len() == old(out)@.len(),
+        final(out)@ == shake256_of(shake256_taken(h), old(out)@.len() as int),
+))]
+fn shake256_finish(h: Shake256, out: &mut [u8]) {
+    h.finalize_xof().read(out);
 }
 
 /// An LM-OTS parameter set (RFC 8554, table 1; RFC 9858, table 1).
@@ -303,12 +377,37 @@ fn coef(s: &[u8], i: usize, w: usize) -> usize {
         assert(1usize << 4usize == 16usize) by (bit_vector);
         assert(1usize << 8usize == 256usize) by (bit_vector);
         assert(forall|a: usize, m: usize| a & m <= m) by (bit_vector);
-        // The byte and the shift are the ones the formula of the RFC names.
+        // The byte and the shift are the ones the formula of the RFC names. Each product
+        // with `w` is spelled out for the width at hand, so that the rest is plain arithmetic.
         reveal(coef_of);
-        assert(w == 1 ==> (i * w) / 8 == i / 8 && (w as int) * ((i as int) % (8int / (w as int))) == i % 8);
-        assert(w == 2 ==> (i * w) / 8 == i / 4 && (w as int) * ((i as int) % (8int / (w as int))) == 2 * (i % 4));
-        assert(w == 4 ==> (i * w) / 8 == i / 2 && (w as int) * ((i as int) % (8int / (w as int))) == 4 * (i % 2));
-        assert(w == 8 ==> (i * w) / 8 == i && (w as int) * ((i as int) % (8int / (w as int))) == 0);
+        if w == 1 {
+            assert(i * w == i) by (nonlinear_arith)
+                requires w == 1;
+            assert(8int / (w as int) == 8);
+            assert((w as int) * ((i as int) % 8) == (i as int) % 8) by (nonlinear_arith)
+                requires w == 1;
+        }
+        if w == 2 {
+            assert(i * w == 2 * i) by (nonlinear_arith)
+                requires w == 2;
+            assert(8int / (w as int) == 4);
+            assert((w as int) * ((i as int) % 4) == 2 * ((i as int) % 4)) by (nonlinear_arith)
+                requires w == 2;
+        }
+        if w == 4 {
+            assert(i * w == 4 * i) by (nonlinear_arith)
+                requires w == 4;
+            assert(8int / (w as int) == 2);
+            assert((w as int) * ((i as int) % 2) == 4 * ((i as int) % 2)) by (nonlinear_arith)
+                requires w == 4;
+        }
+        if w == 8 {
+            assert(i * w == 8 * i) by (nonlinear_arith)
+                requires w == 8;
+            assert(8int / (w as int) == 1);
+            assert((w as int) * ((i as int) % 1) == 0) by (nonlinear_arith)
+                requires w == 8;
+        }
     }
     let shift = 8 - w * (i % per_byte) - w;
     (usize::from(s[i / per_byte]) >> shift) & ((1 << w) - 1)

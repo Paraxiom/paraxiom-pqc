@@ -12,12 +12,17 @@
 //! - `verify` answers `true` exactly when [`hss_valid`] holds: the same at each of the 1 to 8
 //!   levels, each key signing the next and the last signing the message.
 //!
-//! The hash functions are left out. [`hash_of`] is a name for "what the code's hash gives for
-//! this function, this output length and this input", with no definition, so these statements
-//! say what is hashed, in what order and how the results are combined, and nothing of what
-//! SHA-256 or SHAKE256 compute. This file is what has to be read against the RFC: Verus
-//! checks the code against it, and nobody checks it but its reader and the RFC test vectors
-//! (`tests/lms.rs`), which go through the code and the real hash functions.
+//! A fourth is checked on the hash routine, `Hash::digest`: every part is taken, once and in
+//! order, by the hash function the parameter set names, and the output is cut as RFC 9858
+//! says ([`hash_of`]).
+//!
+//! SHA-256 and SHAKE256 themselves are left out. [`sha256_of`] and [`shake256_of`] are names
+//! for "what the hash crate gives after taking this input", with no definition, so these
+//! statements say what is hashed, in what order, with which function and how the results
+//! are combined, and nothing of what the two functions compute. This file is what has to be
+//! read against the RFC: Verus checks the code against it, and nobody checks it but its
+//! reader and the RFC test vectors (`tests/lms.rs`), which go through the code and the real
+//! hash functions.
 
 use super::{Hash, HashFn, Lms, Ots};
 use vstd::prelude::*;
@@ -30,16 +35,18 @@ verus! {
 /// No definition and no property: it only gives that number a name.
 pub uninterp spec fn be_u32(four: Seq<u8>) -> u32;
 
-// The rest of what Verus is told is in `src/lms.rs`, on four functions whose bodies it does
-// not read:
+// The rest of what Verus is told is in `src/lms.rs`, on nine functions of one line each,
+// whose bodies it does not read:
 //
 // - `u32_from_be`, whose body is `u32::from_be_bytes`: it returns, and answers the same for
 //   the same four bytes (the number named above).
 // - `u32_to_be` and `u16_to_be`, whose bodies are `to_be_bytes`: they return, and answer the
 //   same for the same number (`u32_bytes` and `u16_bytes` below).
-// - `Hash::digest`: it returns when the output length is at most 32, and for four or five
-//   parts its first `n` bytes depend only on the hash function, on `n` and on the parts put
-//   end to end (`hash_of` below). Nothing is assumed about what those bytes are.
+// - `sha256_start`, `sha256_take`, `sha256_finish` and the same three for SHAKE256, whose
+//   bodies are the calls into the `sha2` and `sha3` crates: a new hasher has taken nothing,
+//   taking a part adds it after what was taken before, and the output depends only on what
+//   was taken and, for SHAKE256, on how many bytes are asked for (`sha256_of` and
+//   `shake256_of` below). Nothing is assumed about what the output is.
 //
 // Verus's own library adds what it states of the standard library's slices, ranges and
 // options (`vstd::std_specs`).
@@ -250,10 +257,77 @@ pub open spec fn hss_shape(key: Seq<u8>, sig: Seq<u8>) -> bool {
 
 // ── What is hashed (RFC 8554, algorithms 4b and 6a) ────────────────────────────────────
 
-/// "The first `n` bytes that `Hash::digest` gives for this hash function (`shake`: SHAKE256,
-/// otherwise SHA-256), this output length and this input." No definition and no property:
-/// it only gives the hash a name, so that a statement can say what was hashed.
-pub uninterp spec fn hash_of(shake: bool, n: int, input: Seq<u8>) -> Seq<u8>;
+/// The two hashers of the hash crates: types Verus knows exist, and nothing of what is
+/// inside.
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSha256(sha2::Sha256);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExShake256(sha3::Shake256);
+
+/// "The bytes this hasher has taken so far." No definition and no property.
+pub uninterp spec fn sha256_taken(h: sha2::Sha256) -> Seq<u8>;
+
+pub uninterp spec fn shake256_taken(h: sha3::Shake256) -> Seq<u8>;
+
+/// "The 32 bytes the `sha2` crate's SHA-256 gives after taking this input", and "the `len`
+/// bytes the `sha3` crate's SHAKE256 gives after taking this input". No definition and no
+/// property: they only give the two outputs a name.
+pub uninterp spec fn sha256_of(input: Seq<u8>) -> Seq<u8>;
+
+pub uninterp spec fn shake256_of(input: Seq<u8>, len: int) -> Seq<u8>;
+
+/// The hash of a parameter set (RFC 8554, section 5.1; RFC 9858, section 2.1): the first `n`
+/// bytes of SHA-256, or `n` bytes of SHAKE256. Its body is hidden from the proofs that only
+/// need a name for it; `Hash::digest` is checked against it.
+#[verifier::opaque]
+pub open spec fn hash_of(shake: bool, n: int, input: Seq<u8>) -> Seq<u8> {
+    if shake {
+        shake256_of(input, n)
+    } else {
+        sha256_of(input).subrange(0, n)
+    }
+}
+
+/// The parts put end to end, in order.
+pub open spec fn joined(parts: Seq<&[u8]>) -> Seq<u8>
+    decreases parts.len(),
+{
+    if parts.len() == 0 {
+        Seq::empty()
+    } else {
+        joined(parts.drop_last()) + parts.last()@
+    }
+}
+
+pub proof fn joined_4(parts: Seq<&[u8]>)
+    requires
+        parts.len() == 4,
+    ensures
+        joined(parts) == parts[0]@ + parts[1]@ + parts[2]@ + parts[3]@,
+{
+    let p3 = parts.drop_last();
+    let p2 = p3.drop_last();
+    let p1 = p2.drop_last();
+    let p0 = p1.drop_last();
+    assert(joined(p0) =~= Seq::<u8>::empty());
+    assert(joined(p1) =~= parts[0]@);
+    assert(joined(p2) =~= parts[0]@ + parts[1]@);
+    assert(joined(p3) =~= parts[0]@ + parts[1]@ + parts[2]@);
+}
+
+pub proof fn joined_5(parts: Seq<&[u8]>)
+    requires
+        parts.len() == 5,
+    ensures
+        joined(parts) == parts[0]@ + parts[1]@ + parts[2]@ + parts[3]@ + parts[4]@,
+{
+    let p4 = parts.drop_last();
+    joined_4(p4);
+    assert(joined(parts) =~= joined(p4) + parts[4]@);
+}
 
 /// "The four bytes the standard library's `u32::to_be_bytes` gives for this number", and
 /// the two bytes of `u16::to_be_bytes`. No definition and no property.

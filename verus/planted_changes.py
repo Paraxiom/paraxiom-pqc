@@ -5,7 +5,7 @@ Copies src/lms.rs, src/lms_spec.rs and this crate into a temporary directory, th
 one change at a time to the copy and runs Verus on it. The repository's files are not
 touched. Run from this directory, with Verus on the PATH (README.md):
 
-    python3 planted_changes.py            # all of them, about five minutes
+    python3 planted_changes.py            # all of them, about ten minutes
     python3 planted_changes.py HSS FALSE  # those whose name contains a word given
 
 Three groups:
@@ -13,8 +13,9 @@ Three groups:
     changes that make it refuse a valid signature ("VALID REFUSED"): Verus must refuse it;
   - a false statement (assert(false)) put somewhere: Verus must refuse it, which shows that
     what Verus was told does not contradict itself at that point;
-  - "NOT SEEN": a change inside one of the four bodies Verus does not read (the hash and the
-    three byte conversions). Verus is expected to accept these. tests/lms.rs catches them.
+  - "NOT SEEN": a change inside one of the nine one-line bodies Verus does not read (the six
+    calls into the hash crates and the three byte conversions). Verus is expected to accept
+    these. tests/lms.rs catches them.
 
 The script fails (exit 1) if a change of the first two groups is accepted, if one of the
 third is refused, or if a pattern no longer occurs exactly once in src/lms.rs.
@@ -105,6 +106,17 @@ M = [
  ("HSS: a level signs the message, not the next key", "if !verify_lms(key, next_key, sig) {", "if !verify_lms(key, message, sig) {"),
  ("HSS: the last signature is not checked", "    Some(verify_lms(key, message, rest))\n}", "    let _ = verify_lms(key, message, rest);\n    Some(true)\n}"),
  ("HSS: the last signature is checked under the first key", "    Some(verify_lms(key, message, rest))\n}", "    Some(verify_lms(&public_key[4..], message, rest))\n}"),
+ # The hash routine: which function, which parts, how the output is cut.
+ ("hash: a part taken twice by SHA-256", "                    sha256_take(&mut h, part);\n", "                    sha256_take(&mut h, part);\n                    sha256_take(&mut h, part);\n"),
+ ("hash: a part taken twice by SHAKE256", "                    shake256_take(&mut h, part);\n", "                    shake256_take(&mut h, part);\n                    shake256_take(&mut h, part);\n"),
+ ("hash: SHA-256 output cut from its end", "&sha256_finish(h)[..self.n]", "&sha256_finish(h)[32 - self.n..]"),
+ ("hash: the hasher started again before its output", "                out[..self.n].copy_from_slice(&sha256_finish(h)[..self.n]);", "                h = sha256_start();\n                out[..self.n].copy_from_slice(&sha256_finish(h)[..self.n]);"),
+ ("hash: the two functions swapped",
+  ("HashFn::Sha256 => {\n                let mut h = sha256_start();", "HashFn::Shake256 => {\n                let mut h = shake256_start();"),
+  ("HashFn::Shake256 => {\n                let mut h = sha256_start();", "HashFn::Sha256 => {\n                let mut h = shake256_start();")),
+ ("FALSE in Hash::digest", "        match self.function {\n            HashFn::Sha256 => {\n                let mut h = sha256_start();", "        #[cfg(verus_only)]\n        proof! { assert(false); }\n        match self.function {\n            HashFn::Sha256 => {\n                let mut h = sha256_start();"),
+ ("FALSE inside the SHA-256 loop", "                    sha256_take(&mut h, part);\n", "                    #[cfg(verus_only)]\n                    proof! { assert(false); }\n                    sha256_take(&mut h, part);\n"),
+ ("FALSE inside the SHAKE256 loop", "                    shake256_take(&mut h, part);\n", "                    #[cfg(verus_only)]\n                    proof! { assert(false); }\n                    shake256_take(&mut h, part);\n"),
  # A valid signature refused: Verus must refuse these too, since the statement goes both ways.
  ("VALID REFUSED: leaf number 7", "    let lms_type_at = 4 + ots.signature_len();", "    if q == 7 {\n        return None;\n    }\n    let lms_type_at = 4 + ots.signature_len();"),
  ("VALID REFUSED: 24-byte roots", "            candidate[..root.len()] == *root\n", "            candidate[..root.len()] == *root && root.len() == 32\n"),
@@ -113,7 +125,8 @@ M = [
  ("VALID REFUSED: one LMS type unknown", "0x14..=0x18 => (HashFn::Shake256, 24),", "0x14..=0x17 => (HashFn::Shake256, 24),"),
  ("VALID REFUSED: trailing byte expected", "signature.len() != lms_type_at + 4 + n * lms.h", "signature.len() != lms_type_at + 5 + n * lms.h"),
  # Expected to be accepted: Verus does not read these four bodies. tests/lms.rs catches them.
- ("NOT SEEN: the hash skips its first part", "                for part in parts {\n                    Digest::update(&mut h, part);", "                for part in parts.iter().skip(1) {\n                    Digest::update(&mut h, part);"),
+ ("NOT SEEN: SHA-256 takes half of each part", "    Digest::update(h, part);", "    Digest::update(h, &part[..part.len() / 2]);"),
+ ("NOT SEEN: a new SHAKE256 hasher has already taken a byte", "    Shake256::default()\n", "    let mut h = Shake256::default();\n    Update::update(&mut h, b\"x\");\n    h\n"),
  ("NOT SEEN: numbers written least significant byte first", "fn u32_to_be(v: u32) -> [u8; 4] {\n    v.to_be_bytes()", "fn u32_to_be(v: u32) -> [u8; 4] {\n    v.to_le_bytes()"),
  ("NOT SEEN: type codes read least significant byte first", "    u32::from_be_bytes(bytes)", "    u32::from_le_bytes(bytes)"),
 ]
@@ -151,11 +164,18 @@ def main():
     for name, old, new in M:
         if only and not any(word in name for word in only):
             continue
-        if orig.count(old) != 1:
-            print("PATTERN occurs %d times, not once | %s" % (orig.count(old), name), flush=True)
+        # One replacement, or several (a tuple of texts and a tuple of their replacements).
+        olds = old if isinstance(old, tuple) else (old,)
+        news = new if isinstance(new, tuple) else (new,)
+        counts = [orig.count(o) for o in olds]
+        if counts != [1] * len(olds):
+            print("PATTERN occurs %s times, not once | %s" % (counts, name), flush=True)
             wrong += 1
             continue
-        refused, line, kinds = run(orig.replace(old, new))
+        text = orig
+        for o, n in zip(olds, news):
+            text = text.replace(o, n)
+        refused, line, kinds = run(text)
         expected = not name.startswith("NOT SEEN")
         if refused != expected:
             wrong += 1

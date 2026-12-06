@@ -66,26 +66,32 @@ says what is checked, what is not, and what Verus is told without checking).
 - Checked: `lms::verify_lms` and `lms::verify` do not panic (no index or slice out of range,
   no overflow, no shift out of range), and their three narrowing casts keep their value.
 - Checked: `lms::verify_lms` answers `true` exactly when the signature is valid in the sense
-  of RFC 8554 with the hash function left out: the key and the signature have the shape the
+  of RFC 8554 with SHA-256 and SHAKE256 left out: the key and the signature have the shape the
   RFC gives, and the root computed as algorithms 4b and 6a say is the root the key holds.
   `lms::verify` answers `true` exactly when the HSS signature is valid in the same sense, at
   each of the 1 to 8 levels. Both ways: nothing invalid is accepted, nothing valid is refused.
   The specification is `src/lms_spec.rs`, with the tables of the two RFCs written out a
   second time.
-- Not checked: what the hash functions compute. In the specification the hash is a name with
-  no definition, so Verus shows that the code hashes what the RFC says to hash, in that
-  order; it does not read `Hash::digest` (about 20 lines over `sha2` and `sha3`) or the three
-  byte conversions, and is told only that each gives the same output for the same input. The
-  specification itself is a reading of the RFC that Verus cannot check. The RFC test vectors
-  and the second implementation in `tests/lms.rs` go through the real hash functions.
-- Verus's line on 2026-12-06: 79 verified, 0 errors. `verus/planted_changes.py` plants 59
-  faults in a copy of the code (32 on lengths, types and bounds, 21 on what is hashed, 6 that
-  refuse a valid signature) and 18 false statements: Verus refuses each. It accepts 3 faults
-  inside the bodies it does not read, as expected, and `tests/lms.rs` fails on each of those.
+- Checked: the hash routine takes every part once and in order, with the hash function the
+  parameter set names, and cuts the output as RFC 9858 says (the first `n` bytes of SHA-256,
+  or `n` bytes of SHAKE256).
+- Not checked: what SHA-256 and SHAKE256 compute. In the specification they are two names
+  with no definition, for what the `sha2` and `sha3` crates give. Verus does not read nine
+  functions of one line each (the six calls into those crates and the three byte
+  conversions); it is told that a new hasher has taken nothing, that taking a part adds it
+  after the others, and that each output depends only on the input. The specification itself
+  is a reading of the RFC that Verus cannot check. The RFC test vectors and the second
+  implementation in `tests/lms.rs` go through the real hash functions.
+- Verus's line on 2026-12-06: 93 verified, 0 errors, the same under six other solver seeds.
+  `verus/planted_changes.py` plants 64 faults in a copy of the code (32 on lengths, types and
+  bounds, 21 on what is hashed, 5 in the hash routine, 6 that refuse a valid signature) and
+  21 false statements: Verus refuses each. It accepts 4 faults inside the bodies it does not
+  read, as expected, and `tests/lms.rs` fails on each of those.
 - `src/lms.rs` carries the contracts and proof steps behind `verus_only`, a flag only Verus
   sets; a normal build compiles the same bodies without them (`Cargo.toml` declares the flag
-  so that the compiler does not warn). Six places were rewritten so that Verus could read
-  them, with the same behaviour: the reading of a 4-byte number, the three byte conversions,
+  so that the compiler does not warn). Seven places were rewritten so that Verus could read
+  them, with the same behaviour: the hash routine (it now calls the hash crates through six
+  functions of one call each), the reading of a 4-byte number, the three byte conversions,
   the result match in `verify_lms`, the checksum sum, the walk up the path, and the cutting of
   an HSS signature into levels; the shifted checksum has a name before it is cut to 16 bits.
   The tests, the `lms_verify` fuzz target and the Kani harnesses were rerun on the result.
