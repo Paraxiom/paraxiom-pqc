@@ -9,11 +9,12 @@ touched. Run from this directory, with Verus on the PATH (README.md):
     python3 planted_changes.py HSS FALSE  # those whose name contains a word given
 
 Three groups:
-  - a change to the code that runs: Verus must refuse it;
+  - a change to the code that runs, including to what is hashed and in what order, and
+    changes that make it refuse a valid signature ("VALID REFUSED"): Verus must refuse it;
   - a false statement (assert(false)) put somewhere: Verus must refuse it, which shows that
     what Verus was told does not contradict itself at that point;
-  - "NOT SEEN": a change to what is hashed. Verus is expected to accept these, because it is
-    told nothing of what the hash functions compute. tests/lms.rs is what catches them.
+  - "NOT SEEN": a change inside one of the four bodies Verus does not read (the hash and the
+    three byte conversions). Verus is expected to accept these. tests/lms.rs catches them.
 
 The script fails (exit 1) if a change of the first two groups is accepted, if one of the
 third is refused, or if a pattern no longer occurs exactly once in src/lms.rs.
@@ -79,13 +80,42 @@ M = [
  ("FALSE in Lms::from_typecode", "        let h = 5 * (1 + (code as usize - 5) % 5);", "        #[cfg(verus_only)]\n        proof! { assert(false); }\n        let h = 5 * (1 + (code as usize - 5) % 5);"),
  ("FALSE in Lms::public_key_len", "        8 + ID_LEN + self.hash.n\n", "        #[cfg(verus_only)]\n        proof! { assert(false); }\n        8 + ID_LEN + self.hash.n\n"),
  ("FALSE in lms_signature_len", "    Some(8 + ots.signature_len() + lms.hash.n * lms.h)", "    #[cfg(verus_only)]\n    proof! { assert(false); }\n    Some(8 + ots.signature_len() + lms.hash.n * lms.h)"),
- ("FALSE in verify_lms", "        Some((candidate, root)) => candidate[..root.len()] == *root,", "        Some((candidate, root)) => {\n            #[cfg(verus_only)]\n            proof! { assert(false); }\n            candidate[..root.len()] == *root\n        }"),
+ ("FALSE in verify_lms", "            candidate[..root.len()] == *root\n", "            #[cfg(verus_only)]\n            proof! { assert(false); }\n            candidate[..root.len()] == *root\n"),
  ("FALSE in verify", "    hss_verify(public_key, message, signature).unwrap_or(false)", "    #[cfg(verus_only)]\n    proof! { assert(false); }\n    hss_verify(public_key, message, signature).unwrap_or(false)"),
  ("FALSE at the start of hss_verify", "    let mut key = &public_key[4..];", "    #[cfg(verus_only)]\n    proof! { assert(false); }\n    let mut key = &public_key[4..];"),
- # Expected to be accepted: Verus is told nothing of what the hash functions compute.
- ("NOT SEEN: tree parity swapped", "tmp = if node % 2 == 1 {", "tmp = if node % 2 == 0 {"),
- ("NOT SEEN: wrong domain value for the leaf", "&u32_to_be(node), &D_LEAF, &kc[..n]", "&u32_to_be(node), &D_INTR, &kc[..n]"),
- ("NOT SEEN: chains run one step short", "for j in a..max_digit {", "for j in a + 0..max_digit - 0 {\n            if j == a { continue; }"),
+ # What is hashed, and in what order.
+ ("tree parity swapped", "tmp = if node % 2 == 1 {", "tmp = if node % 2 == 0 {"),
+ ("wrong domain value for the leaf", "&u32_to_be(node), &D_LEAF, &kc[..n]", "&u32_to_be(node), &D_INTR, &kc[..n]"),
+ ("chains run one step short", "for j in a..max_digit {", "for j in a + 0..max_digit - 0 {\n            if j == a { continue; }"),
+ ("message hash: C and the message swapped", "&[id, &q_bytes, &D_MESG, c, message]", "&[id, &q_bytes, &D_MESG, message, c]"),
+ ("message hash: wrong domain value", "&[id, &q_bytes, &D_MESG, c, message]", "&[id, &q_bytes, &D_PBLC, c, message]"),
+ ("message hash: leaf number left out of order", "&[id, &q_bytes, &D_MESG, c, message]", "&[&q_bytes, id, &D_MESG, c, message]"),
+ ("chain hashed under the next chain's number", "let chain = u16_to_be(i as u16);", "let chain = u16_to_be((i + 1) as u16);"),
+ ("chain step numbered one too high", "&[id, &q_bytes, &chain, &[j as u8], &tmp[..n]]", "&[id, &q_bytes, &chain, &[(j + 1) as u8], &tmp[..n]]"),
+ ("checksum sums the digits, not their complements", "sum += max_digit - coef(&q_and_checksum[..n], i, ots.w);", "sum += coef(&q_and_checksum[..n], i, ots.w);"),
+ ("checksum not shifted", "let shifted = sum << ots.ls;", "let shifted = sum;"),
+ ("digits read low bits first", "let shift = 8 - w * (i % per_byte) - w;", "let shift = w * (i % per_byte);"),
+ ("chains start from the hash without its checksum", "let a = coef(&q_and_checksum[..n + 2], i, ots.w);", "let a = if i * ots.w < n * 8 { coef(&q_and_checksum[..n], i, ots.w) } else { 0 };"),
+ ("candidate hashed without the last chain", "&chain_ends[..ots.p * n]", "&chain_ends[..(ots.p - 1) * n]"),
+ ("leaf hashed with the leaf number, not the node number", "&[id, &u32_to_be(node), &D_LEAF, &kc[..n]]", "&[id, &q_bytes, &D_LEAF, &kc[..n]]"),
+ ("parent hashed under its child's number", "let parent = u32_to_be(node / 2);", "let parent = u32_to_be(node);"),
+ ("node number not halved", "        node /= 2;", "        node /= 1;"),
+ ("sibling always on the left", "hash.digest(&[id, &parent, &D_INTR, &tmp[..n], sibling])", "hash.digest(&[id, &parent, &D_INTR, sibling, &tmp[..n]])"),
+ ("root compared on all but its last byte", "            candidate[..root.len()] == *root\n", "            candidate[..root.len() - 1] == root[..root.len() - 1]\n"),
+ ("HSS: a level signs the message, not the next key", "if !verify_lms(key, next_key, sig) {", "if !verify_lms(key, message, sig) {"),
+ ("HSS: the last signature is not checked", "    Some(verify_lms(key, message, rest))\n}", "    let _ = verify_lms(key, message, rest);\n    Some(true)\n}"),
+ ("HSS: the last signature is checked under the first key", "    Some(verify_lms(key, message, rest))\n}", "    Some(verify_lms(&public_key[4..], message, rest))\n}"),
+ # A valid signature refused: Verus must refuse these too, since the statement goes both ways.
+ ("VALID REFUSED: leaf number 7", "    let lms_type_at = 4 + ots.signature_len();", "    if q == 7 {\n        return None;\n    }\n    let lms_type_at = 4 + ots.signature_len();"),
+ ("VALID REFUSED: 24-byte roots", "            candidate[..root.len()] == *root\n", "            candidate[..root.len()] == *root && root.len() == 32\n"),
+ ("VALID REFUSED: seven HSS levels at most", "const MAX_HSS_LEVELS: u32 = 8;", "const MAX_HSS_LEVELS: u32 = 7;"),
+ ("VALID REFUSED: long signatures at an HSS level", "        let (sig, after) = rest.split_at_checked(sig_len)?;", "        if sig_len > 5000 {\n            return None;\n        }\n        let (sig, after) = rest.split_at_checked(sig_len)?;"),
+ ("VALID REFUSED: one LMS type unknown", "0x14..=0x18 => (HashFn::Shake256, 24),", "0x14..=0x17 => (HashFn::Shake256, 24),"),
+ ("VALID REFUSED: trailing byte expected", "signature.len() != lms_type_at + 4 + n * lms.h", "signature.len() != lms_type_at + 5 + n * lms.h"),
+ # Expected to be accepted: Verus does not read these four bodies. tests/lms.rs catches them.
+ ("NOT SEEN: the hash skips its first part", "                for part in parts {\n                    Digest::update(&mut h, part);", "                for part in parts.iter().skip(1) {\n                    Digest::update(&mut h, part);"),
+ ("NOT SEEN: numbers written least significant byte first", "fn u32_to_be(v: u32) -> [u8; 4] {\n    v.to_be_bytes()", "fn u32_to_be(v: u32) -> [u8; 4] {\n    v.to_le_bytes()"),
+ ("NOT SEEN: type codes read least significant byte first", "    u32::from_be_bytes(bytes)", "    u32::from_le_bytes(bytes)"),
 ]
 
 

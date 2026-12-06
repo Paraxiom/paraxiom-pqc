@@ -186,11 +186,12 @@ what is not covered. None of them covers the cryptographic computations.
 
 `verus/` holds a Verus check of `src/lms.rs` (since 0.3.2), also outside the workspace. Verus
 reads the code that runs and proves, for every key, message and signature of any length, that
-`lms::verify_lms` and `lms::verify` do not panic and answer `true` only for a key and a
-signature of the shape RFC 8554 gives. It says nothing of what the hash functions compute, so
-nothing of whether an accepted signature is valid: the test vectors check that.
-`verus/README.md` states what is checked, what Verus is told without checking, and the planted
-faults it refuses.
+`lms::verify_lms` and `lms::verify` do not panic, and that they answer `true` exactly when the
+signature is valid in the sense of RFC 8554 with the hash function left out: the shape the RFC
+gives, and the root computed as its algorithms 4b and 6a say equal to the root in the key, at
+every HSS level. It shows what is hashed and in what order, not what SHA-256 or SHAKE256
+compute: the test vectors check that. `verus/README.md` states what is checked, what Verus is
+told without checking, and the planted faults it refuses.
 
 ## License
 
