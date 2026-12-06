@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.3.2 (unreleased)
+
+### Added
+
+- Feature `lms-verify`, module `paraxiom_pqc::lms`: verification of LMS and HSS signatures
+  (RFC 8554, RFC 9858, NIST SP 800-208). Off by default.
+  - `lms::verify(public_key, message, signature)` checks an HSS signature of one to eight
+    levels, the form LMS takes in certificates (RFC 9802) and in CMS (RFC 9708).
+  - `lms::verify_lms` checks a bare LMS signature.
+  - Every parameter set of the two RFCs: SHA-256 or SHAKE256, 32-byte or 24-byte output, tree
+    heights 5 to 25, Winternitz widths 1, 2, 4 and 8. The LM-OTS type of a key must use the
+    same hash and output length as its LMS type, as SP 800-208 requires.
+  - Both return `false` for anything that is not a valid signature, malformed input included.
+- Verification only, by design. LMS is stateful: signing twice with the same one-time key lets
+  anyone forge, and SP 800-208 requires the private key to be made and used inside a hardware
+  module. This crate has no LMS key generation and no LMS signing.
+- The verification code is this crate's own, about 230 lines over `sha2` and `sha3`. The
+  `lms-signature` crate (0.1.0-rc.2) was not used for it: it has no HSS, only SHA-256 with
+  32-byte output, and does not build for tree heights of 15 and more. It is a test dependency,
+  as an independent signer.
+- New optional dependency `sha2` 0.11, already in the dependency graph through the signature
+  crates. No crate is added to the graph of the library.
+
+### Tests
+
+- `tests/lms.rs`: the six test cases of RFC 8554 (Appendix F) and RFC 9858 (Appendix A)
+  verify. They cover two-level HSS, the four hash variants, heights 5, 10 and 20, widths 4
+  and 8. A changed bit in the signature (every byte in release builds), the public key or
+  the message is refused, as is a missing or added byte.
+- Signatures made by `lms-signature` verify for widths 1, 2, 4 and 8 (heights 5 and 10),
+  and so does a two-level HSS signature put together from them.
+- Property tests: arbitrary bytes, and well-formed keys and signatures with arbitrary
+  content, are refused without a panic.
+
+### Not in this change
+
+- XMSS (RFC 8391). The pure-Rust `xmss` crate is a first pre-release on the previous
+  generation of the hash crates.
+- No known-answer test for SHAKE256 at widths 1 and 2, for SHA-256/192 at widths 1 and 2, or
+  for height 25: the RFCs print none and `lms-signature` cannot make them.
+- No fuzz target, no Kani harness, no Lean statement, no timing measurement (verification
+  handles public data only). Not externally audited, like the rest of the crate.
+- `sign::SignAlgorithm` has no LMS variant: `sign` is for key pairs this crate can make.
+
 ## 0.3.1 (2026-12-01)
 
 The public key rebuilt from the private key. Additions only: nothing that compiled against 0.3.0

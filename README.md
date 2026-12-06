@@ -11,6 +11,9 @@ One API for four NIST post-quantum algorithms, three of them published standards
 | **FIPS 205** | SLH-DSA | SHAKE-128f, SHAKE-256s, SHAKE-256f |
 | **FIPS 206** (draft) | Falcon (FN-DSA) | 512, 1024 |
 
+With the `lms-verify` feature it also verifies **LMS and HSS** signatures (RFC 8554, RFC 9858,
+NIST SP 800-208). Verification only: see "LMS and HSS" below.
+
 > FN-DSA (FIPS 206) is not yet a final NIST standard. Deployments that need a final signature
 > standard today should use ML-DSA (FIPS 204) or SLH-DSA (FIPS 205), or pair Falcon with one of
 > them.
@@ -50,6 +53,22 @@ let key = policy.combine(
 ```
 
 `combiner::qkd_pqc_v2` reproduces the QKD + PQC mixing used by pq-transport-gateway byte for byte.
+
+### LMS and HSS verification (feature `lms-verify`)
+
+```rust
+// An HSS public key and signature, as a certificate (RFC 9802) or CMS (RFC 9708) carries them.
+let valid: bool = paraxiom_pqc::lms::verify(&hss_public_key, message, &hss_signature);
+```
+
+LMS is a stateful hash-based signature. Each signature uses up one one-time key, and signing
+twice with the same one lets anyone forge. NIST SP 800-208 requires the private key to be made
+and used inside a hardware module that does not export it. So this crate verifies LMS and HSS
+signatures and does nothing else with them: no key generation, no signing. All parameter sets
+of RFC 8554 and RFC 9858 are accepted (SHA-256 or SHAKE256, 32-byte or 24-byte output, heights
+5 to 25, one to eight HSS levels). `lms::verify_lms` checks a bare LMS signature. The
+verification code is this crate's own and is tested against the test cases of both RFCs and
+against signatures made by the `lms-signature` crate.
 
 ## Key handling
 
@@ -135,6 +154,9 @@ overflows the default stack in debug builds (it did before 0.2.0 too) and needs
 ciphertexts, the encapsulation-key check, deterministic and hedged signing (the fixed-round
 ML-DSA kernel included) and verification. `tests/acvp/README.md` gives the source commit, the
 selection rules and what each test checks. Falcon has no ACVP vectors yet.
+
+`tests/lms.rs` runs the HSS/LMS test cases of RFC 8554 and RFC 9858 (`tests/lms/README.md`),
+changes each of them in every byte, and verifies signatures made by another implementation.
 
 `tests/properties.rs` holds property tests (proptest) for every exported algorithm: round trips,
 a flipped bit in the signature, message or key refused, a signature refused under another valid
