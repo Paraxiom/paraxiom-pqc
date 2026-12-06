@@ -11,6 +11,9 @@ One API for four NIST post-quantum algorithms, three of them published standards
 | **FIPS 205** | SLH-DSA | SHAKE-128f, SHAKE-256s, SHAKE-256f |
 | **FIPS 206** (draft) | Falcon (FN-DSA) | 512, 1024 |
 
+With the `lms-verify` feature it also verifies **LMS and HSS** signatures (RFC 8554, RFC 9858,
+NIST SP 800-208). Verification only: see "LMS and HSS" below.
+
 > FN-DSA (FIPS 206) is not yet a final NIST standard. Deployments that need a final signature
 > standard today should use ML-DSA (FIPS 204) or SLH-DSA (FIPS 205), or pair Falcon with one of
 > them.
@@ -50,6 +53,22 @@ let key = policy.combine(
 ```
 
 `combiner::qkd_pqc_v2` reproduces the QKD + PQC mixing used by pq-transport-gateway byte for byte.
+
+### LMS and HSS verification (feature `lms-verify`)
+
+```rust
+// An HSS public key and signature, as a certificate (RFC 9802) or CMS (RFC 9708) carries them.
+let valid: bool = paraxiom_pqc::lms::verify(&hss_public_key, message, &hss_signature);
+```
+
+LMS is a stateful hash-based signature. Each signature uses up one one-time key, and signing
+twice with the same one lets anyone forge. NIST SP 800-208 requires the private key to be made
+and used inside a hardware module that does not export it. So this crate verifies LMS and HSS
+signatures and does nothing else with them: no key generation, no signing. All parameter sets
+of RFC 8554 and RFC 9858 are accepted (SHA-256 or SHAKE256, 32-byte or 24-byte output, heights
+5 to 25, one to eight HSS levels). `lms::verify_lms` checks a bare LMS signature. The
+verification code is this crate's own and is tested against the test cases of both RFCs and
+against signatures made by the `lms-signature` crate.
 
 ## Key handling
 
@@ -136,6 +155,9 @@ ciphertexts, the encapsulation-key check, deterministic and hedged signing (the 
 ML-DSA kernel included) and verification. `tests/acvp/README.md` gives the source commit, the
 selection rules and what each test checks. Falcon has no ACVP vectors yet.
 
+`tests/lms.rs` runs the HSS/LMS test cases of RFC 8554 and RFC 9858 (`tests/lms/README.md`),
+changes each of them in every byte, and verifies signatures made by another implementation.
+
 `tests/properties.rs` holds property tests (proptest) for every exported algorithm: round trips,
 a flipped bit in the signature, message or key refused, a signature refused under another valid
 key or another scheme's label, ML-KEM implicit rejection (checked against J(z || c) computed
@@ -147,15 +169,29 @@ builds, where one signature takes about a minute and several seconds respectivel
 
 `fuzz/` holds cargo-fuzz targets for the byte-parsing and verification entry points
 (`kem::encapsulate`, `kem::decapsulate`, `sign::verify` for each scheme except SLH-DSA-SHAKE-256f, which has no target yet, `falcon::verify`, the
-signing functions on arbitrary key bytes, and the combiner). It is a separate workspace: libFuzzer
+signing functions on arbitrary key bytes, the combiner, `sign::verification_key` and
+`kem::encapsulation_key` on arbitrary private-key bytes, and `lms::verify` with
+`lms::verify_lms`). It is a separate workspace: libFuzzer
 is C++ and never enters this crate's dependency graph. Run with a nightly toolchain from `fuzz/`:
 `cargo +nightly fuzz run <target> -- -max_total_time=<seconds>`.
 
 `kani/` holds Kani bounded model-checking harnesses, also outside the workspace: wrong-length
 Falcon keys, ML-DSA signatures and SLH-DSA keys are refused (for the lengths each harness
 lists), the combiner's policy rules, and what `zeroize()` leaves in the secret types' buffers.
-Harnesses for the ML-KEM seed and the ML-DSA signing seed timed out and are not included. `kani/README.md` states each property, its bounds and
+Since 0.3.2 also: `sign::verification_key` refuses signing keys of wrong lengths, and
+`lms::verify_lms` and `lms::verify` refuse keys and signatures of the wrong length, unknown or
+mixed types and wrong level counts, for the type codes and lengths each harness lists.
+Harnesses for the ML-KEM seed (decapsulation and key rebuilding) and the ML-DSA signing seed timed out and are not included. `kani/README.md` states each property, its bounds and
 what is not covered. None of them covers the cryptographic computations.
+
+`verus/` holds a Verus check of `src/lms.rs` (since 0.3.2), also outside the workspace. Verus
+reads the code that runs and proves, for every key, message and signature of any length, that
+`lms::verify_lms` and `lms::verify` do not panic, and that they answer `true` exactly when the
+signature is valid in the sense of RFC 8554 with SHA-256 and SHAKE256 left out: the shape the RFC
+gives, and the root computed as its algorithms 4b and 6a say equal to the root in the key, at
+every HSS level. It shows what is hashed, in what order and with which of the two functions,
+not what SHA-256 or SHAKE256 compute: the test vectors check that. `verus/README.md` states what is checked, what Verus is
+told without checking, and the planted faults it refuses.
 
 ## License
 

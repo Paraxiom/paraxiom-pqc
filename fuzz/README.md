@@ -36,6 +36,29 @@ here has yet been built for static riscv64 or run through their pipeline.
 | `ml_dsa_verify` | Verification accepts only the right lengths | no, see below |
 | `signing_key` | Any signing key for any algorithm: lengths, labels, Falcon headers | no: hedged ML-DSA signing, `sign_randomized` and Falcon read the OS random source, and ML-DSA samples without bound. Its SLH-DSA part is `slh_dsa_signing_key` |
 | `falcon_verify` | The direct Falcon API and `sign::verify` agree | probably not, see below |
+| `lms_verify` | LMS and HSS verification, messages up to 1024 bytes: acceptance only for a key and signature of the shape RFC 8554 gives them (checked from the RFC tables, written independently); one-level HSS equals bare LMS; the same answer twice | plausible: only bounded loops found (at most 265 hash chains of 255 steps, 25 tree levels, 8 HSS levels), no random numbers |
+| `rebuild_encapsulation_key` | `kem::encapsulation_key`: success exactly for 64 bytes; the rebuilt key passes the FIPS 203 7.2 check and ends with the rho that SHA3-512(d \|\| k) gives, computed independently | no: the unbounded matrix sampler, see below |
+| `rebuild_verification_key` | `sign::verification_key` for every scheme except SLH-DSA-SHAKE-256s: lengths and labels; ML-DSA keys start with the rho their seed gives (SHAKE256, computed independently); an SLH-DSA key is the one stored in the signing key; ML-DSA and SLH-DSA signatures verify under the rebuilt key; Falcon headers | no: hedged ML-DSA signing reads the OS random source, and ML-DSA samples without bound |
+
+The last three targets were added on 2026-12-06. On this Mac (aarch64), ten minutes each with
+AddressSanitizer, starting from the seed corpus: `lms_verify` 350,994 runs,
+`rebuild_encapsulation_key` 996,743 runs, `rebuild_verification_key` 55,844 runs, no failure.
+Ten minutes is a smoke test, not a campaign. The "it runs" coverage measurement and the full
+"it can fail" exercise described below were done for the four OSS Verify targets only. For the
+three new targets, six one-line changes to a copy of the library were tried on the same day, and
+each made its target abort on one seed input at the property named:
+
+| Change to the library | Target, seed | Aborts at |
+|---|---|---|
+| `parse_public_key` accepts a key longer than its types give | `lms_verify`, `bare-key-one-byte-longer-rfc9858-a1` | property 1 (shape) |
+| `hss_verify` no longer compares the signature's count of signed keys with the key's levels | `lms_verify`, `one-level-key-two-level-prefix-rfc9858-a1` | property 2 (levels) |
+| `hss_verify` accepts whatever the last LMS check says | `lms_verify`, `rfc9858-a1-other-message` | property 3 (one level equals bare LMS) |
+| `kem::encapsulation_key` builds an ML-KEM-768 key under the ML-KEM-512 label | `rebuild_encapsulation_key`, `valid-0` | property 2 (length) |
+| `sign::verification_key` no longer compares the stored PK.root of an SLH-DSA key | `rebuild_verification_key`, `changed-root-3` | property 4 (stored public key) |
+| `sign::verification_key` builds an ML-DSA-65 key under the ML-DSA-44 label | `rebuild_verification_key`, `valid-0` | property 2 (length) |
+
+The other properties of these targets (the rho checks, the signature round trip, "the same answer
+twice", the Falcon headers) were not shown to fail in this way.
 
 ## Why some targets are not proof candidates as written
 

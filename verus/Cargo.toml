@@ -1,0 +1,24 @@
+# Verus proofs for paraxiom-pqc. A separate crate, outside the library's workspace, so that the
+# library's dependency graph is unchanged: Verus's own library (`vstd`) is a dependency of this
+# crate only. It compiles the library's own file `../src/lms.rs` (by path, the same text the
+# library compiles) together with `../src/lms_spec.rs`. Run from this directory; see README.md.
+[package]
+name = "paraxiom-pqc-verus"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[dependencies]
+# The version the Verus release names; the two must match.
+vstd = "=0.0.0-2026-11-01-0251"
+sha2 = "0.11"
+sha3 = "0.11"
+
+[package.metadata.verus]
+verify = true
+
+[workspace]
+members = ["."]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }

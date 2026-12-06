@@ -1,5 +1,113 @@
 # Changelog
 
+## 0.3.2 (unreleased)
+
+### Added
+
+- Feature `lms-verify`, module `paraxiom_pqc::lms`: verification of LMS and HSS signatures
+  (RFC 8554, RFC 9858, NIST SP 800-208). Off by default.
+  - `lms::verify(public_key, message, signature)` checks an HSS signature of one to eight
+    levels, the form LMS takes in certificates (RFC 9802) and in CMS (RFC 9708).
+  - `lms::verify_lms` checks a bare LMS signature.
+  - Every parameter set of the two RFCs: SHA-256 or SHAKE256, 32-byte or 24-byte output, tree
+    heights 5 to 25, Winternitz widths 1, 2, 4 and 8. The LM-OTS type of a key must use the
+    same hash and output length as its LMS type, as SP 800-208 requires.
+  - Both return `false` for anything that is not a valid signature, malformed input included.
+- Verification only, by design. LMS is stateful: signing twice with the same one-time key lets
+  anyone forge, and SP 800-208 requires the private key to be made and used inside a hardware
+  module. This crate has no LMS key generation and no LMS signing.
+- The verification code is this crate's own, about 230 lines over `sha2` and `sha3`. The
+  `lms-signature` crate (0.1.0-rc.2) was not used for it: it has no HSS, only SHA-256 with
+  32-byte output, and does not build for tree heights of 15 and more. It is a test dependency,
+  as an independent signer.
+- New optional dependency `sha2` 0.11, already in the dependency graph through the signature
+  crates. No crate is added to the graph of the library.
+
+### Tests
+
+- `tests/lms.rs`: the six test cases of RFC 8554 (Appendix F) and RFC 9858 (Appendix A)
+  verify. They cover two-level HSS, the four hash variants, heights 5, 10 and 20, widths 4
+  and 8. A changed bit in the signature (every byte in release builds), the public key or
+  the message is refused, as is a missing or added byte.
+- Signatures made by `lms-signature` verify for widths 1, 2, 4 and 8 (heights 5 and 10),
+  and so does a two-level HSS signature put together from them.
+- Property tests: arbitrary bytes, and well-formed keys and signatures with arbitrary
+  content, are refused without a panic.
+
+### Fuzz targets and Kani harnesses
+
+Outside the library's workspace, as before: nothing here changes the library or its
+dependency graph.
+
+- Three cargo-fuzz targets (`fuzz/`): `lms_verify` (acceptance only for a key and signature
+  of the shape RFC 8554 gives them, checked from the RFC tables written independently;
+  one-level HSS equals bare LMS), `rebuild_verification_key` and `rebuild_encapsulation_key`
+  for the two functions of 0.3.1 (lengths, labels, the rho that the seed gives computed
+  independently, the stored SLH-DSA public key, a signature round trip for ML-DSA and
+  SLH-DSA). Ten minutes each on 2026-12-06: 350,994, 55,844 and 996,743 runs, no failure. Six
+  one-line changes to a copy of the library each made the matching target abort
+  (`fuzz/README.md`).
+- Eleven Kani harnesses (`kani/`): `lms::verify_lms` and `lms::verify` refuse, without a
+  panic, keys and signatures of the wrong length, unknown types, types of different hashes
+  and level counts outside 1 to 8, with symbolic contents, for the type codes and lengths
+  each harness lists (8 harnesses); `sign::verification_key` refuses ML-DSA, SLH-DSA and
+  Falcon signing keys of the wrong lengths listed (3 harnesses). `kani/README.md` gives the
+  bounds.
+- Not proved: anything about a key and signature of the right shape (the hash computation),
+  and the ML-KEM seed length in `kem::encapsulation_key`, whose harness timed out and was
+  removed.
+
+### Verus on the LMS and HSS code
+
+Verus, a program verifier for Rust, checks `src/lms.rs` for every key, message and signature
+of any length (`verus/`, outside the workspace like `kani/` and `fuzz/`; `verus/README.md`
+says what is checked, what is not, and what Verus is told without checking).
+
+- Checked: `lms::verify_lms` and `lms::verify` do not panic (no index or slice out of range,
+  no overflow, no shift out of range), and their three narrowing casts keep their value.
+- Checked: `lms::verify_lms` answers `true` exactly when the signature is valid in the sense
+  of RFC 8554 with SHA-256 and SHAKE256 left out: the key and the signature have the shape the
+  RFC gives, and the root computed as algorithms 4b and 6a say is the root the key holds.
+  `lms::verify` answers `true` exactly when the HSS signature is valid in the same sense, at
+  each of the 1 to 8 levels. Both ways: nothing invalid is accepted, nothing valid is refused.
+  The specification is `src/lms_spec.rs`, with the tables of the two RFCs written out a
+  second time.
+- Checked: the hash routine takes every part once and in order, with the hash function the
+  parameter set names, and cuts the output as RFC 9858 says (the first `n` bytes of SHA-256,
+  or `n` bytes of SHAKE256).
+- Not checked: what SHA-256 and SHAKE256 compute. In the specification they are two names
+  with no definition, for what the `sha2` and `sha3` crates give. Verus does not read nine
+  functions of one line each (the six calls into those crates and the three byte
+  conversions); it is told that a new hasher has taken nothing, that taking a part adds it
+  after the others, and that each output depends only on the input. The specification itself
+  is a reading of the RFC that Verus cannot check. The RFC test vectors and the second
+  implementation in `tests/lms.rs` go through the real hash functions.
+- Verus's line on 2026-12-06: 93 verified, 0 errors, the same under six other solver seeds.
+  `verus/planted_changes.py` plants 64 faults in a copy of the code (32 on lengths, types and
+  bounds, 21 on what is hashed, 5 in the hash routine, 6 that refuse a valid signature) and
+  21 false statements: Verus refuses each. It accepts 4 faults inside the bodies it does not
+  read, as expected, and `tests/lms.rs` fails on each of those.
+- `src/lms.rs` carries the contracts and proof steps behind `verus_only`, a flag only Verus
+  sets; a normal build compiles the same bodies without them (`Cargo.toml` declares the flag
+  so that the compiler does not warn). Seven places were rewritten so that Verus could read
+  them, with the same behaviour: the hash routine (it now calls the hash crates through six
+  functions of one call each), the reading of a 4-byte number, the three byte conversions,
+  the result match in `verify_lms`, the checksum sum, the walk up the path, and the cutting of
+  an HSS signature into levels; the shifted checksum has a name before it is cut to 16 bits.
+  The tests, the `lms_verify` fuzz target and the Kani harnesses were rerun on the result.
+- No dependency is added to the library: `vstd` is a dependency of `verus/` only.
+
+### Not in this change
+
+- XMSS (RFC 8391). The pure-Rust `xmss` crate is a first pre-release on the previous
+  generation of the hash crates.
+- No known-answer test for SHAKE256 at widths 1 and 2, for SHA-256/192 at widths 1 and 2, or
+  for height 25: the RFCs print none and `lms-signature` cannot make them.
+- No Lean statement, and no proof about the hash functions themselves (see the Verus section
+  above for what is proved). No timing measurement (verification handles public data only).
+  Not externally audited, like the rest of the crate.
+- `sign::SignAlgorithm` has no LMS variant: `sign` is for key pairs this crate can make.
+
 ## 0.3.1 (2026-12-01)
 
 The public key rebuilt from the private key. Additions only: nothing that compiled against 0.3.0

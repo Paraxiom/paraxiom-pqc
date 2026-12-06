@@ -8,7 +8,7 @@ publish = false
 edition = "2021"
 
 [dependencies]
-paraxiom-pqc = { path = "..", features = ["sign", "combiner", "qrng"] }
+paraxiom-pqc = { path = "..", features = ["sign", "combiner", "qrng", "lms-verify"] }
 zeroize = "1"
 
 [workspace]

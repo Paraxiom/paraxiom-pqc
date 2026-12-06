@@ -30,6 +30,30 @@ computations themselves, timing, or input beyond the stated bounds.
   refuses secrets that do not match the policy (enumerated counts, mechanisms and lengths,
   symbolic bytes).
 
+- `rebuild_length_checks::*` (`sign::verification_key`, since 0.3.1): an ML-DSA-65 seed of
+  each length 0 to 40 other than 32, and ML-DSA-44 and ML-DSA-87 seeds of 31 and 33 bytes, are
+  refused with `InvalidKeySize`; so are SLH-DSA signing keys that are empty, one byte off the
+  right length, of the length of their verification key, or of the other sets' length (all
+  three sets); a Falcon signing key of each length 0 to 16 is refused under both labels. The
+  contents are symbolic.
+- `lms_parsing::*` (feature `lms-verify`), eight harnesses on what `lms::verify_lms` and
+  `lms::verify` refuse before any hash is computed, with a symbolic identifier, root and
+  signature bytes:
+  - a key of each length 0 to 64 other than the exact one, for LMS_SHA256_M32_H5 with
+    LMOTS_SHA256_N32_W8; for the smallest set of the three other hashes, the lengths 47, 48,
+    49, 55, 56 and 57 other than the exact one;
+  - a key whose two types use different hashes (12 pairs, one type per hash), and a key with
+    an unknown LMS or LM-OTS type (9 codes), each at both key lengths;
+  - under a well-formed key of the smallest set of each hash, a signature of each length 0 to
+    16, and a signature one byte shorter and one byte longer than the exact length;
+  - HSS: every level count 0 to 9 with a signature of each length 0 to 11; the level counts
+    0, 1, 9 and 2^32 - 1 with a 16-byte signature; a one-level key of each length 0 to 64
+    other than 60.
+
+  Kani also checks every call for panics, out-of-range indexing and arithmetic overflow on
+  these paths. The type codes and lengths are enumerated, not symbolic: 4 of the 80 valid
+  pairs of types are used for the signature checks and one for the full sweep of key lengths.
+
 In the length harnesses the length is concrete in each loop iteration and the algorithm is
 concrete; with a symbolic length or label CBMC also explored the cryptographic code and did not
 finish.
@@ -39,3 +63,15 @@ were run in the same form and timed out at 15 minutes, because CBMC still explor
 code, and were removed. Those entry points are covered by the property tests and the fuzz
 targets instead, which test and do not prove. Details in the comment on `length_checks` in
 `src/lib.rs`.
+
+Added on 2026-12-06 and not covered either: a harness for `kem::encapsulation_key` (seed
+lengths 0 to 80 other than 64) timed out at 10 minutes for the same reason and was removed.
+For LMS, nothing here covers a key and a signature that both have the right shape: from there
+on the code hashes (up to 265 chains of 255 hash calls), which CBMC does not finish. That part
+is covered by `tests/lms.rs` and the `lms_verify` fuzz target, which test and do not prove.
+Two limits of CBMC shaped the LMS harnesses, and are recorded in the comment on `lms_parsing`:
+a key must be an array of at most 64 bytes on the stack for its type codes to stay known, and
+a harness with hundreds of calls does not finish.
+
+Times on this Mac (aarch64), four harnesses at a time: the new harnesses took between 5
+seconds and 9 minutes each.
