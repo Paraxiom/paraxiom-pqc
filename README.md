@@ -52,7 +52,9 @@ let key = policy.combine(
 ).unwrap();
 ```
 
-`combiner::qkd_pqc_v2` reproduces the QKD + PQC mixing used by pq-transport-gateway byte for byte.
+`combiner::qkd_pqc_v2_checked` reproduces the QKD + PQC mixing used by pq-transport-gateway byte
+for byte, and refuses a QKD key shorter than 16 bytes. `combiner::qkd_pqc_v2`, which takes a QKD
+key of any length, an empty one included, is deprecated.
 
 ### LMS and HSS verification (feature `lms-verify`)
 
@@ -87,7 +89,9 @@ against signatures made by the `lms-signature` crate.
   ML-DSA and ML-KEM this is also how to get a key pair from a seed made elsewhere. An SLH-DSA
   key whose stored PK.root is not the one its seeds give is refused.
 - The `qrng` feature conditions entropy from a `qrng::QuantumSource` that you implement over your
-  hardware. The crate ships no source.
+  hardware. The crate ships no source. `QrngRng::new` hashes bytes of the operating system in
+  with the source's; `QrngRng::source_only` uses the source alone. A source that delivers 64
+  identical bytes is refused, and `failed_reseeds` counts the reseeds the source failed.
 
 ## Signing notes
 

@@ -1,5 +1,59 @@
 # Changelog
 
+## Unreleased (after 0.3.2)
+
+Three corrections that came out of a review of the published crate. None is in ML-KEM, ML-DSA,
+SLH-DSA, Falcon or LMS: two are in the optional `qrng` feature and one in the optional
+`combiner` feature. A build with neither feature is not concerned.
+
+### Changed
+
+- `qrng::QrngRng::new` hashes bytes of the operating system together with the bytes of the
+  source, at the start and at every reseed. Until 0.3.2 the generator was a function of the
+  source alone, so a source that was stuck, wrongly implemented or controlled by someone else
+  decided the keys: the same bytes from the source gave the same keys on every start.
+  `QrngRng::new` now also fails if the operating system gives no random bytes.
+- A block of 64 identical bytes from the source is refused, at the start and at a reseed, and a
+  block equal to the one delivered just before is not taken as fresh at a reseed. These two
+  checks catch a dead device; they are not the health tests of SP 800-90B.
+- The generator's key is replaced after every call. Until 0.3.2 it stayed the same for about
+  1 MiB of output, so whoever read it from memory once could compute again what the generator
+  had produced since its last reseed, seeds of earlier keys included. The hash state of a call
+  is on the stack during the call and is not cleared (see `SECURITY.md` on stack copies).
+- **For code that counted on reproducible output:** from the same source bytes,
+  `QrngRng::new` no longer gives the same keys (use `QrngRng::source_only`), and a
+  source-only generator gives the same first call as 0.3.2 and different bytes from the second
+  call on.
+
+### Added
+
+- `qrng::QrngRng::source_only`: the generator as a function of the source alone, with the two
+  checks above. For a system whose policy forbids the operating system's generator, and for
+  tests. With it a source that repeats itself gives the same keys again.
+- `qrng::QrngRng::failed_reseeds` and `qrng::QrngRng::reseed_now`. Until 0.3.2 a source that
+  stopped answering after the start was noticed by nobody: the generator went on, which is
+  sound, and could not say so. The first counts the reseeds that got nothing usable from the
+  source; the second asks the source at once and answers with its error.
+- `combiner::qkd_pqc_v2_checked`: PQTG's QKD + PQC mixing, the same bytes as `qkd_pqc_v2`, that
+  refuses a QKD key shorter than 16 bytes (`CombinerError::BadLength`), as `Policy::combine`
+  always did.
+
+### Deprecated
+
+- `combiner::qkd_pqc_v2`. It takes a QKD key of any length, an empty one included, and the key
+  it returns then rests on the ML-KEM secret alone, with nothing to say so. Its bytes are
+  unchanged. Use `qkd_pqc_v2_checked`.
+
+### Tested, and not
+
+- Each correction has tests that fail on 0.3.2's code or do not compile against it:
+  `tests/qrng_seeding.rs` (a source that delivers nothing, one that repeats itself, one that
+  dies after the start, a block delivered twice), two tests inside `src/qrng.rs` on the key
+  after a call, `tests/combiner.rs` (lengths 0, 1 and 15 refused, 16 accepted, PQTG's two
+  vectors unchanged). The fuzz target `combiner` checks the new function against the old one.
+- Not done: no measurement of any source, no SP 800-90B assessment of the conditioner, and
+  nothing in `lean/`, `kani/` or `verus/` covers `qrng`.
+
 ## 0.3.2 (2026-12-07)
 
 ### Added
