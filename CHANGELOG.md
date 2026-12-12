@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (after 0.3.2)
+## 0.3.3 (2026-12-12)
 
 Three corrections that came out of a review of the published crate. None is in ML-KEM, ML-DSA,
 SLH-DSA, Falcon or LMS: two are in the optional `qrng` feature and one in the optional
