@@ -1,6 +1,8 @@
 #![cfg(feature = "combiner")]
+// `qkd_pqc_v2` is deprecated since 0.3.3 and still tested: its bytes must not move.
+#![allow(deprecated)]
 
-use paraxiom_pqc::combiner::{qkd_pqc_v2, CombinerError, Mechanism, Policy, Secret};
+use paraxiom_pqc::combiner::{qkd_pqc_v2, qkd_pqc_v2_checked, CombinerError, Mechanism, Policy, Secret, MIN_SECRET_LEN};
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -23,6 +25,35 @@ fn qkd_pqc_v2_matches_pqtg_mix_keys_512() {
     let kem: [u8; 32] = seq(0x40, 32).try_into().unwrap();
     let out = qkd_pqc_v2(&seq(0xc0, 64), &kem);
     assert_eq!(hex(&*out), "030640350c85b4e610dc61ef14601a15ed1b0e5a1cd0f4a64f56df3e3772d77c");
+}
+
+/// The checked function gives the bytes of PQTG's `mix_keys` too (the same two vectors).
+#[test]
+fn qkd_pqc_v2_checked_matches_pqtg_mix_keys() {
+    let kem: [u8; 32] = seq(0x40, 32).try_into().unwrap();
+    let out = qkd_pqc_v2_checked(&seq(0x80, 32), &kem).unwrap();
+    assert_eq!(hex(&*out), "8f2b82f7599ea0e560395b1f4504172403d295124eb8ab913c2312e2b7270eff");
+    let out = qkd_pqc_v2_checked(&seq(0xc0, 64), &kem).unwrap();
+    assert_eq!(hex(&*out), "030640350c85b4e610dc61ef14601a15ed1b0e5a1cd0f4a64f56df3e3772d77c");
+    // And the same as the unchecked one at the shortest length it takes.
+    let shortest = seq(0x11, MIN_SECRET_LEN);
+    assert_eq!(*qkd_pqc_v2_checked(&shortest, &kem).unwrap(), *qkd_pqc_v2(&shortest, &kem));
+}
+
+/// Until 0.3.2 the only function with PQTG's bytes took an empty QKD key and returned a key
+/// that rested on the ML-KEM secret alone.
+#[test]
+fn qkd_pqc_v2_checked_refuses_a_qkd_key_that_is_missing_or_short() {
+    let kem: [u8; 32] = seq(0x40, 32).try_into().unwrap();
+    for len in [0, 1, MIN_SECRET_LEN - 1] {
+        let answer = qkd_pqc_v2_checked(&seq(0x80, len), &kem);
+        assert_eq!(
+            answer.err(),
+            Some(CombinerError::BadLength { index: 0, mechanism: Mechanism::Qkd, len }),
+            "a QKD key of {len} bytes was mixed in"
+        );
+    }
+    assert!(qkd_pqc_v2_checked(&seq(0x80, MIN_SECRET_LEN), &kem).is_ok());
 }
 
 fn qkd_mlkem768() -> Policy {
