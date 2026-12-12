@@ -26,8 +26,11 @@
 //! machine-checked in `lean/Combiner.lean` (`encode_injective`). The combined key is
 //! never stronger than its strongest input.
 //!
-//! [`qkd_pqc_v2`] reproduces PQTG's existing QKD + PQC mixing (`mix_keys`) byte for byte,
-//! so PQTG can adopt this module without changing anything on the wire.
+//! [`qkd_pqc_v2_checked`] reproduces PQTG's existing QKD + PQC mixing (`mix_keys`) byte for
+//! byte, so PQTG can adopt this module without changing anything on the wire. It refuses a
+//! QKD key shorter than [`MIN_SECRET_LEN`], as [`Policy::combine`] does. The older
+//! [`qkd_pqc_v2`] takes a QKD key of any length, an empty one included: the key it returns
+//! then rests on the ML-KEM secret alone, and nothing says so. It is deprecated.
 
 use sha3::{Digest, Sha3_256};
 use zeroize::Zeroizing;
@@ -135,6 +138,11 @@ impl Policy {
 
     /// Combine `secrets` under this policy, bound to `context`.
     ///
+    /// `context` is what ties the key to one handshake, and nothing else does: pass the
+    /// handshake transcript (both sides' public keys, the ciphertexts, the identities). An
+    /// empty context is accepted, and the key is then the same in every handshake that uses
+    /// the same secrets.
+    ///
     /// Fails closed: the secrets must match the policy's mechanisms one for one, in order.
     pub fn combine(&self, secrets: &[Secret<'_>], context: &[u8]) -> Result<Zeroizing<[u8; 32]>, CombinerError> {
         if secrets.len() != self.mechanisms.len() {
@@ -173,6 +181,25 @@ impl Policy {
 ///
 /// Kept so PQTG can move to this crate without a wire change; new designs should use
 /// [`Policy::combine`], which also binds the mechanisms and a context.
+///
+/// Fails closed like [`Policy::combine`]: a QKD key shorter than [`MIN_SECRET_LEN`] (a link
+/// that delivered nothing, a truncated answer) or longer than 2^32 - 1 bytes is refused with
+/// [`CombinerError::BadLength`]. For a QKD key it accepts, the result is the same bytes as
+/// [`qkd_pqc_v2`] gives.
+pub fn qkd_pqc_v2_checked(qkd_key: &[u8], pqc_key: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, CombinerError> {
+    if qkd_key.len() < MIN_SECRET_LEN || qkd_key.len() > u32::MAX as usize {
+        return Err(CombinerError::BadLength { index: 0, mechanism: Mechanism::Qkd, len: qkd_key.len() });
+    }
+    #[allow(deprecated)]
+    Ok(qkd_pqc_v2(qkd_key, pqc_key))
+}
+
+/// PQTG's QKD + PQC mixing with NO check on the QKD key: with an empty or short one the
+/// result rests on `pqc_key` alone. The caller must have checked the length.
+#[deprecated(
+    since = "0.3.3",
+    note = "takes an empty or short QKD key without a word; use `qkd_pqc_v2_checked`, which gives the same bytes and refuses one"
+)]
 pub fn qkd_pqc_v2(qkd_key: &[u8], pqc_key: &[u8; 32]) -> Zeroizing<[u8; 32]> {
     let mut h = Sha3_256::new();
     h.update(PQTG_MIXING_LABEL);

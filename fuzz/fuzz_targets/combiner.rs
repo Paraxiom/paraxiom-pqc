@@ -6,11 +6,13 @@
 //! Each property below names a mutant that makes it fail (OSS Verify's skill, section 3.4): a
 //! one-line change, and an input from `combiner_seed_corpus.zip` in the enrollment directory.
 #![no_main]
+// `qkd_pqc_v2` is deprecated since 0.3.3 and still checked here: its bytes must not move.
+#![allow(deprecated)]
 
 use libfuzzer_sys::fuzz_target;
 use paraxiom_pqc::combiner::{
-    qkd_pqc_v2, CombinerError, Mechanism, Policy, Secret, COMBINER_LABEL, MIN_SECRET_LEN,
-    PQTG_MIXING_LABEL,
+    qkd_pqc_v2, qkd_pqc_v2_checked, CombinerError, Mechanism, Policy, Secret, COMBINER_LABEL,
+    MIN_SECRET_LEN, PQTG_MIXING_LABEL,
 };
 use paraxiom_pqc_fuzz::{bounded, split};
 use sha3::{Digest, Sha3_256};
@@ -133,5 +135,18 @@ fn check(data: &[u8]) {
         // `qkd_pqc_v2` is SHA3-256 of its documented encoding. Mutant: in `qkd_pqc_v2`, the line
         // `h.update((qkd_key.len() as u32).to_be_bytes());` is removed; input `qkd-mlkem768`.
         assert_eq!(out.as_slice(), h.finalize().as_slice());
+
+        // `qkd_pqc_v2_checked` refuses a QKD key shorter than MIN_SECRET_LEN and otherwise gives
+        // the same bytes. Mutant: in `qkd_pqc_v2_checked`, `<` becomes `>`.
+        match qkd_pqc_v2_checked(qkd, &pqc) {
+            Ok(checked) => {
+                assert!(qkd.len() >= MIN_SECRET_LEN);
+                assert_eq!(*checked, *out);
+            }
+            Err(e) => {
+                assert!(qkd.len() < MIN_SECRET_LEN);
+                assert_eq!(e, CombinerError::BadLength { index: 0, mechanism: Mechanism::Qkd, len: qkd.len() });
+            }
+        }
     }
 }

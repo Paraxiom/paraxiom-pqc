@@ -459,10 +459,29 @@ fn qrng_key_is_gone_when_freed() {
     use paraxiom_pqc::qrng::QrngRng;
     let raw: Vec<u8> = (7u8..71).collect();
     let key = shake256(&[b"paraxiom-pqc/qrng/v1/seed", &raw], 32);
+    // What the generator keeps of the source's last block, to notice a block that comes twice.
+    let block = shake256(&[b"paraxiom-pqc/qrng/v2/block", &raw], 32);
+    // `source_only`: the key is then a function of the source's bytes and can be recomputed.
+    let rng = Box::new(QrngRng::source_only(CountingSource(7)).unwrap());
+    assert!(
+        secrets_gone_when_freed(rng, &[&key, &block]),
+        "QrngRng key or block fingerprint left in memory"
+    );
+}
+
+/// A generator made with `new` hashes the operating system's bytes in, so its key cannot be
+/// recomputed here. What it keeps of the source's last block can, and the same `Drop` clears
+/// both: the fingerprint is there before the drop and gone after it.
+#[cfg(feature = "qrng")]
+#[test]
+fn qrng_made_with_new_is_cleared_when_freed() {
+    use paraxiom_pqc::qrng::QrngRng;
+    let raw: Vec<u8> = (7u8..71).collect();
+    let block = shake256(&[b"paraxiom-pqc/qrng/v2/block", &raw], 32);
     let rng = Box::new(QrngRng::new(CountingSource(7)).unwrap());
     assert!(
-        secrets_gone_when_freed(rng, &[&key]),
-        "QrngRng key left in memory"
+        secrets_gone_when_freed(rng, &[&block]),
+        "QrngRng block fingerprint left in memory"
     );
 }
 
