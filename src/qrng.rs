@@ -22,9 +22,10 @@
 //!   conditioner against NIST SP 800-90B and consider a certified SP 800-90A
 //!   DRBG; the construction here is a vetted-XOF (SHAKE256) conditioner.
 //! - [`QrngRng::new`] hashes bytes of the operating system together with the
-//!   bytes of the source, so the generator is at least as good as the better
-//!   of the two: a source that is stuck, wrongly wired or controlled by
-//!   someone else no longer decides the keys alone. [`QrngRng::source_only`]
+//!   bytes of the source, so its output is unpredictable as long as one of
+//!   the two is (SHAKE256 modelled as a random oracle): a source that is
+//!   stuck, wrongly wired or controlled by someone else no longer decides
+//!   the keys alone. [`QrngRng::source_only`]
 //!   keeps the generator a function of the source alone, for a system whose
 //!   policy forbids the operating system's generator, and for tests; with it,
 //!   a source that repeats itself gives the same keys again.
