@@ -46,11 +46,13 @@ SLH-DSA, Falcon or LMS: two are in the optional `qrng` feature and one in the op
 
 ### Tested, and not
 
-- Each correction has tests that fail on 0.3.2's code or do not compile against it:
-  `tests/qrng_seeding.rs` (a source that delivers nothing, one that repeats itself, one that
-  dies after the start, a block delivered twice), two tests inside `src/qrng.rs` on the key
-  after a call, `tests/combiner.rs` (lengths 0, 1 and 15 refused, 16 accepted, PQTG's two
-  vectors unchanged). The fuzz target `combiner` checks the new function against the old one.
+- New tests: `tests/qrng_seeding.rs` (a source that delivers nothing, one that repeats
+  itself, one that dies after the start, a block delivered twice), two tests inside
+  `src/qrng.rs` on the key after a call, `tests/combiner.rs` (lengths 0, 1 and 15 refused, 16
+  accepted, PQTG's two vectors unchanged). They use the new functions, so they do not build
+  against 0.3.2; each was checked by putting the old behaviour back, one at a time, which
+  makes it fail. The fuzz target `combiner` checks the new function against the old one; it
+  was built, not run.
 - Not done: no measurement of any source, no SP 800-90B assessment of the conditioner, and
   nothing in `lean/`, `kani/` or `verus/` covers `qrng`.
 
