@@ -2,9 +2,11 @@
 
 ## 0.3.3 (2026-12-12)
 
-Three corrections that came out of a review of the published crate. None is in ML-KEM, ML-DSA,
-SLH-DSA, Falcon or LMS: two are in the optional `qrng` feature and one in the optional
-`combiner` feature. A build with neither feature is not concerned.
+Three corrections that came out of a review of the published crate: two in the optional
+`qrng` feature and one in the optional `combiner` feature. None of the three is in ML-KEM,
+ML-DSA, SLH-DSA, Falcon or LMS, and a build with neither feature is not concerned by them.
+A fourth change is in ML-DSA signing: where hedged signing stopped the program when the
+operating system gave no random bytes, it now returns an error (see Fixed).
 
 ### Changed
 
