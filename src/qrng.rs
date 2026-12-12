@@ -31,6 +31,16 @@
 //! - Two checks are made on every block the source delivers: 64 identical
 //!   bytes are refused, and so is the block that was delivered just before.
 //!   They catch a dead device. They are not the health tests of SP 800-90B.
+//! - The generator's key is replaced after every call, from the same SHAKE256
+//!   output and after the bytes that were given out: the key that is in
+//!   memory now does not give what was produced before. The hash state of a
+//!   call lives on the stack for the time of the call and is not cleared,
+//!   like the other stack copies this crate does not cover (`SECURITY.md`).
+//! - A source that fails after the start does not stop the generator, which
+//!   stays sound on what it has. It is counted:
+//!   [`QrngRng::failed_reseeds`] says how many reseeds got nothing usable
+//!   from the source, and [`QrngRng::reseed_now`] asks the source at once and
+//!   answers with its error.
 
 use crate::error::PqcError;
 use sha3::{
@@ -65,6 +75,8 @@ pub struct QrngRng<S: QuantumSource> {
     /// SHAKE256 of the last block the source delivered (not the block itself), to notice a
     /// block that comes twice in a row.
     last_block: [u8; KEY_LEN],
+    /// Reseeds at which the source delivered nothing usable.
+    failed_reseeds: u64,
 }
 
 /// SHAKE256 of a block of the source under a label of its own: what is kept to compare the
@@ -136,6 +148,7 @@ impl<S: QuantumSource> QrngRng<S> {
             bytes_since_reseed: 0,
             with_os,
             last_block,
+            failed_reseeds: 0,
         })
     }
 
@@ -145,7 +158,15 @@ impl<S: QuantumSource> QrngRng<S> {
         h.update(b"paraxiom-pqc/qrng/v1/gen");
         h.update(&self.key);
         h.update(&self.counter.to_le_bytes());
-        h.finalize_xof().read(dest);
+        let mut output = h.finalize_xof();
+        output.read(dest);
+        // The next key is the 32 bytes that follow what was given out. Whoever reads the key
+        // afterwards cannot compute `dest` from it: that would mean running SHAKE256 backwards.
+        let mut next = [0u8; KEY_LEN];
+        output.read(&mut next);
+        self.key.zeroize();
+        self.key = next;
+        next.zeroize();
         self.counter = self.counter.wrapping_add(1);
         self.bytes_since_reseed = self.bytes_since_reseed.saturating_add(dest.len());
         if self.bytes_since_reseed >= RESEED_INTERVAL {
@@ -155,9 +176,34 @@ impl<S: QuantumSource> QrngRng<S> {
 
     fn reseed(&mut self) {
         // Best-effort: mix fresh entropy into the key. A CSPRNG stays secure without
-        // reseeding, so a failure here is non-fatal.
-        let _ = self.mix_fresh();
+        // reseeding, so a failure here is non-fatal. It is counted, since `fill` cannot say it.
+        if self.mix_fresh().is_err() {
+            self.failed_reseeds = self.failed_reseeds.saturating_add(1);
+        }
         self.bytes_since_reseed = 0;
+    }
+
+    /// How many reseeds got nothing usable from the source since this generator was made:
+    /// the source reported a failure, delivered 64 identical bytes, or delivered the block it
+    /// had delivered just before. The generator reseeds by itself after about 1 MiB of
+    /// output; a caller that must know whether its device still answers reads this, or calls
+    /// [`QrngRng::reseed_now`].
+    pub fn failed_reseeds(&self) -> u64 {
+        self.failed_reseeds
+    }
+
+    /// Asks the source for a fresh block now and hashes it into the key (with fresh bytes of
+    /// the operating system, unless the generator is source-only). The error is the source's,
+    /// or says that the block was not usable; the generator goes on working either way, and
+    /// the failure is counted in [`QrngRng::failed_reseeds`].
+    pub fn reseed_now(&mut self) -> Result<(), PqcError> {
+        let answer = self.mix_fresh();
+        if answer.is_err() {
+            self.failed_reseeds = self.failed_reseeds.saturating_add(1);
+        } else {
+            self.bytes_since_reseed = 0;
+        }
+        answer
     }
 
     /// Hashes the key with a fresh block of the source and, unless the generator is
@@ -240,3 +286,65 @@ impl<S: QuantumSource> rand_core::TryRng for QrngRng<S> {
     }
 }
 impl<S: QuantumSource> rand_core::TryCryptoRng for QrngRng<S> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Counting(u8);
+    impl QuantumSource for Counting {
+        fn fill_entropy(&mut self, dest: &mut [u8]) -> Result<(), PqcError> {
+            for b in dest {
+                *b = self.0;
+                self.0 = self.0.wrapping_add(1);
+            }
+            Ok(())
+        }
+    }
+
+    fn output_of(key: &[u8; KEY_LEN], counter: u64, len: usize) -> Vec<u8> {
+        let mut h = Shake256::default();
+        h.update(b"paraxiom-pqc/qrng/v1/gen");
+        h.update(key);
+        h.update(&counter.to_le_bytes());
+        let mut out = vec![0u8; len];
+        h.finalize_xof().read(&mut out);
+        out
+    }
+
+    /// Until 0.3.2 the key stayed the same between two reseeds, so the key read from memory
+    /// gave back everything produced since the last reseed.
+    #[test]
+    fn the_key_in_memory_does_not_give_what_was_produced_before() {
+        for with_os in [false, true] {
+            let mut rng = QrngRng::seed(Counting(1), with_os).unwrap();
+            let key_at_start = rng.key;
+            let (mut first, mut second) = ([0u8; 48], [0u8; 48]);
+            rng.fill(&mut first);
+            let key_after_one = rng.key;
+            rng.fill(&mut second);
+
+            // The construction, said once: a call gives the first bytes of SHAKE256(key, counter).
+            assert_eq!(first.to_vec(), output_of(&key_at_start, 0, 48));
+            // The key was replaced, twice.
+            assert_ne!(key_at_start, key_after_one);
+            assert_ne!(key_after_one, rng.key);
+            // With the key that is in memory now, no counter gives back what was produced.
+            for counter in 0..4 {
+                let again = output_of(&rng.key, counter, 48);
+                assert_ne!(again, first.to_vec());
+                assert_ne!(again, second.to_vec());
+            }
+            assert_ne!(output_of(&key_after_one, 0, 48), first.to_vec());
+        }
+    }
+
+    #[test]
+    fn two_calls_do_not_give_the_same_bytes() {
+        let mut rng = QrngRng::source_only(Counting(9)).unwrap();
+        let (mut a, mut b) = ([0u8; 32], [0u8; 32]);
+        rng.fill(&mut a);
+        rng.fill(&mut b);
+        assert_ne!(a, b);
+    }
+}

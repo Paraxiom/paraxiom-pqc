@@ -133,3 +133,53 @@ fn a_source_that_repeats_itself_does_not_decide_the_keys_alone() {
     assert_eq!(c, d);
     assert_ne!(a, c);
 }
+
+/// A source that works a given number of times and then reports a failure for ever.
+struct DiesAfter(u32);
+impl QuantumSource for DiesAfter {
+    fn fill_entropy(&mut self, dest: &mut [u8]) -> Result<(), PqcError> {
+        if self.0 == 0 {
+            return Err(PqcError::KeyGen("link down".into()));
+        }
+        self.0 -= 1;
+        TestQuantumSource::seeded(0xD1E5 + u64::from(self.0)).fill_entropy(dest)
+    }
+}
+
+/// Until 0.3.2 nothing told the caller that the source had stopped answering: the generator
+/// went on, which is sound, and said nothing, which is not.
+#[test]
+fn a_source_that_dies_after_the_start_is_counted() {
+    for mut rng in [QrngRng::new(DiesAfter(1)).unwrap(), QrngRng::source_only(DiesAfter(1)).unwrap()] {
+        assert_eq!(rng.failed_reseeds(), 0);
+        let mut block = [0u8; 4096];
+        for _ in 0..(3 << 20) / block.len() {
+            rng.fill(&mut block); // 3 MiB: three reseeds, at each MiB
+        }
+        assert_eq!(rng.failed_reseeds(), 3, "the generator did not count the reseeds its source failed");
+        assert!(rng.reseed_now().is_err(), "a dead source was reported as answering");
+        assert_eq!(rng.failed_reseeds(), 4);
+        rng.fill(&mut block); // and it still works
+    }
+}
+
+#[test]
+fn a_source_that_answers_is_not_counted_and_can_be_asked_at_once() {
+    let mut rng = QrngRng::new(TestQuantumSource::seeded(7)).unwrap();
+    let mut block = [0u8; 4096];
+    for _ in 0..(2 << 20) / block.len() {
+        rng.fill(&mut block);
+    }
+    assert_eq!(rng.failed_reseeds(), 0);
+    assert!(rng.reseed_now().is_ok());
+    assert_eq!(rng.failed_reseeds(), 0);
+}
+
+/// The block that was delivered just before is not taken as fresh: the reseed is counted as
+/// failed. With `source_only` the generator then keeps the key it has.
+#[test]
+fn the_same_block_twice_is_not_fresh() {
+    let mut rng = QrngRng::source_only(Replays).unwrap();
+    assert!(rng.reseed_now().is_err(), "a block delivered twice in a row was taken as fresh");
+    assert_eq!(rng.failed_reseeds(), 1);
+}
