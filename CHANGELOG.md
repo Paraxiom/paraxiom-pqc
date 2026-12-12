@@ -38,6 +38,16 @@ SLH-DSA, Falcon or LMS: two are in the optional `qrng` feature and one in the op
   refuses a QKD key shorter than 16 bytes (`CombinerError::BadLength`), as `Policy::combine`
   always did.
 
+### Fixed
+
+- Hedged ML-DSA signing (`sign`, `sign_randomized`, `sign_with_context`) returns an error when
+  the operating system gives no random bytes. Until 0.3.2 it panicked there, where key
+  generation and hedged SLH-DSA signing already returned an error. Not shown by a test: nothing
+  here makes the operating system's source fail.
+- Documentation: `verify` says that only `Ok(true)` means valid (a signature that does not
+  verify is `Ok(false)` or an error, depending on the algorithm), and `Policy::combine` says
+  that the context is what binds the key to one handshake.
+
 ### Deprecated
 
 - `combiner::qkd_pqc_v2`. It takes a QKD key of any length, an empty one included, and the key

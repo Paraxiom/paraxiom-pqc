@@ -204,25 +204,38 @@ pub fn sign_randomized(sk: &SigningKey, msg: &[u8]) -> Result<Signature, PqcErro
     }
 }
 
-/// OS-entropy RNG (getrandom-backed) for hedged signing. Implementing `TryRng`
-/// with `Error = Infallible` yields `Rng`/`CryptoRng`/`TryCryptoRng` via
-/// rand_core 0.10's blanket impls.
+/// OS-entropy RNG (getrandom-backed) for hedged signing. A failure of the operating system's
+/// source is an error of the signing call, as it is in key generation: the backend takes a
+/// fallible generator (`TryCryptoRng`) and gives the failure back. (Until 0.3.2 this type
+/// claimed it could not fail and panicked inside `sign` when it did.)
 struct OsGetRandom;
+
+/// The operating system gave no random bytes. A type of this crate's own: whether
+/// `getrandom::Error` is a `core::error::Error` depends on a feature of `getrandom` that
+/// another crate of the build may or may not turn on.
+#[derive(Debug)]
+struct OsRandomFailed;
+impl core::fmt::Display for OsRandomFailed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the operating system gave no random bytes")
+    }
+}
+impl core::error::Error for OsRandomFailed {}
+
 impl rand_core::TryRng for OsGetRandom {
-    type Error = rand_core::Infallible;
+    type Error = OsRandomFailed;
     fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
         let mut b = [0u8; 4];
-        getrandom::fill(&mut b).expect("getrandom");
+        self.try_fill_bytes(&mut b)?;
         Ok(u32::from_le_bytes(b))
     }
     fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
         let mut b = [0u8; 8];
-        getrandom::fill(&mut b).expect("getrandom");
+        self.try_fill_bytes(&mut b)?;
         Ok(u64::from_le_bytes(b))
     }
     fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
-        getrandom::fill(dst).expect("getrandom");
-        Ok(())
+        getrandom::fill(dst).map_err(|_| OsRandomFailed)
     }
 }
 impl rand_core::TryCryptoRng for OsGetRandom {}
@@ -257,6 +270,12 @@ fn ml_dsa_sign_randomized<P: ml_dsa::MlDsaParams>(
     })
 }
 
+/// Verify a signature.
+///
+/// Only `Ok(true)` means that the signature is valid. A signature that does not verify gives
+/// `Ok(false)` or an `Err`, depending on the algorithm and on what is wrong with it: one of the
+/// wrong length is an `Err` for ML-DSA and SLH-DSA and `Ok(false)` for Falcon. Test the answer
+/// with `== Ok(true)` or `matches!(.., Ok(true))`, never with `is_ok()`.
 pub fn verify(vk: &VerificationKey, msg: &[u8], sig: &Signature) -> Result<bool, PqcError> {
     verify_with_context(vk, msg, sig, b"")
 }

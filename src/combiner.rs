@@ -138,6 +138,11 @@ impl Policy {
 
     /// Combine `secrets` under this policy, bound to `context`.
     ///
+    /// `context` is what ties the key to one handshake, and nothing else does: pass the
+    /// handshake transcript (both sides' public keys, the ciphertexts, the identities). An
+    /// empty context is accepted, and the key is then the same in every handshake that uses
+    /// the same secrets.
+    ///
     /// Fails closed: the secrets must match the policy's mechanisms one for one, in order.
     pub fn combine(&self, secrets: &[Secret<'_>], context: &[u8]) -> Result<Zeroizing<[u8; 32]>, CombinerError> {
         if secrets.len() != self.mechanisms.len() {
