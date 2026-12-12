@@ -459,7 +459,8 @@ fn qrng_key_is_gone_when_freed() {
     use paraxiom_pqc::qrng::QrngRng;
     let raw: Vec<u8> = (7u8..71).collect();
     let key = shake256(&[b"paraxiom-pqc/qrng/v1/seed", &raw], 32);
-    let rng = Box::new(QrngRng::new(CountingSource(7)).unwrap());
+    // `source_only`: the key is then a function of the source's bytes and can be recomputed.
+    let rng = Box::new(QrngRng::source_only(CountingSource(7)).unwrap());
     assert!(
         secrets_gone_when_freed(rng, &[&key]),
         "QrngRng key left in memory"
