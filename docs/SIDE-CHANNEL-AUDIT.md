@@ -69,8 +69,8 @@ row is read only if its control is below 4.5. Scale 10. The fix is that of 0.3.4
 secret coefficients of s1 and s2 are computed without a branch (`paraxiom-ml-dsa`
 0.1.0-rc.8).
 
-**Linux VM, aarch64 (review machine), 2026-12-12 and 13** (as reported by the reviewer, not
-rerun here)
+**Linux VM, aarch64, 2026-12-12 and 13** (measured during the December review, not rerun
+here)
 
 | Row | before the fix (\|t\|, three runs) | with the fix (two runs) |
 |---|---|---|
