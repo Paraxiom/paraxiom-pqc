@@ -1,6 +1,6 @@
 [package]
 name = "paraxiom-pqc"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "Paraxiom post-quantum cryptography in pure Rust, with no C code. One API for ML-KEM, ML-DSA, SLH-DSA and Falcon."
@@ -28,7 +28,7 @@ exclude = ["vendor/slh-dsa-patch", "fuzz", "kani", "verus"]
 # against modern pkcs8/spki; KEM-only builds sidestep that entirely).
 # `zeroize` makes the backends clear their own key structs on drop (falcon-rs always does).
 ml-kem = { version = "=0.3.3", features = ["getrandom", "zeroize"] }
-ml-dsa = { package = "paraxiom-ml-dsa", version = "=0.1.0-rc.8", path = "vendor/ml-dsa-fork", features = ["rand_core", "zeroize"], optional = true }
+ml-dsa = { package = "paraxiom-ml-dsa", version = "=0.1.0-rc.9", path = "vendor/ml-dsa-fork", features = ["rand_core", "zeroize"], optional = true }
 slh-dsa = { package = "paraxiom-slh-dsa", version = "=0.2.0-rc.4", path = "vendor/slh-dsa-patch", features = ["zeroize"], optional = true }
 falcon-rs = { version = "=0.3.1", optional = true }
 

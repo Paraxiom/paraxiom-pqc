@@ -25,11 +25,34 @@ fn coeff_from_three_bytes(b: [u8; 3]) -> Option<Elem> {
     (z < BaseField::Q).then_some(Elem::new(z))
 }
 
-// Algorithm 15 CoeffFromHalfByte
+// Algorithm 15 CoeffFromHalfByte, without a branch on the half-byte
+//
+// The half-byte is secret when it is kept: it becomes a coefficient of s1 or
+// s2. This returns the coefficient the half-byte would give and 1 if it is
+// kept (`b < 15` for eta 2, `b < 9` for eta 4), 0 if it is rejected. Neither
+// the value nor the test branches on `b`; only `eta`, which is public, is
+// matched. A rejected half-byte's value is computed and thrown away.
+fn half_byte_candidate(b: u8, eta: Eta) -> (Elem, usize) {
+    let b = Int::from(b);
+    match eta {
+        Eta::Two => {
+            // b mod 5, exact for every b < 16, without a division
+            let m = b - 5 * ((b * 205) >> 10);
+            (Elem::new(2) - Elem::new(m), below(b, 15))
+        }
+        Eta::Four => (Elem::new(4) - Elem::new(b), below(b, 9)),
+    }
+}
+
+/// 1 if `b < bound`, else 0, for `b` and `bound` below 2^31, without a branch.
+fn below(b: Int, bound: Int) -> usize {
+    (b.wrapping_sub(bound) >> 31) as usize
+}
+
+// Algorithm 15 CoeffFromHalfByte, as it was from F15 (0.1.0-rc.8) until the
+// rejection test became branch-free; kept to check `half_byte_candidate`.
+#[cfg(test)]
 fn coeff_from_half_byte(b: u8, eta: Eta) -> Option<Elem> {
-    // The half-byte that is kept is secret: it becomes a coefficient of s1 or
-    // s2. Only the rejection test (`b < 15`, `b < 9`) may branch on it; the
-    // coefficient itself is computed without a branch.
     match eta {
         Eta::Two if b < 15 => {
             let b = Int::from(b);
@@ -70,6 +93,7 @@ fn coeff_from_half_byte_before(b: u8, eta: Eta) -> Option<Elem> {
     }
 }
 
+#[cfg(test)]
 fn coeffs_from_byte(z: u8, eta: Eta) -> (Option<Elem>, Option<Elem>) {
     (
         coeff_from_half_byte(z & 0x0F, eta),
@@ -135,8 +159,42 @@ pub(crate) fn rej_ntt_poly(rho: &[u8], r: u8, s: u8) -> NttPolynomial {
 }
 
 // Algorithm 31 RejBoundedPoly
+//
+// The accept or reject test is not a branch: every candidate is written at
+// place `j`, and `j` moves on by 1 if it is kept, by 0 if not. A branch here
+// let the processor's branch predictor learn the accept and reject pattern of
+// one key, which made signing with a key used again measurably faster than
+// with a new one (ML-DSA-65 above all, where 7 half-bytes in 16 are rejected).
+// What remains follows the pattern as before: the place written (`j`) and the
+// number of bytes drawn from SHAKE, which FIPS 204 makes variable.
 #[cfg_attr(feature = "bench", allow(unreachable_pub))]
 pub(crate) fn rej_bounded_poly(rho: &[u8], eta: Eta, r: u16) -> Polynomial {
+    let mut ctx = H::default().absorb(rho).absorb(&r.to_le_bytes());
+
+    // One place more than the polynomial: with j = 255 at the start of a byte,
+    // the first half-byte may be kept and the second is then written at 256.
+    let mut buf = [Elem::new(0); 257];
+    let mut j = 0usize;
+    let mut z = [0u8];
+    while j < 256 {
+        ctx.squeeze(&mut z);
+        for b in [z[0] & 0x0F, z[0] >> 4] {
+            let (c, keep) = half_byte_candidate(b, eta);
+            buf[j] = c;
+            // once j is 256 it stays there for the rest of this byte
+            j += keep & below(j as Int, 256);
+        }
+    }
+
+    let mut a = Polynomial::default();
+    a.0.copy_from_slice(&buf[..256]);
+    a
+}
+
+// Algorithm 31 RejBoundedPoly as it was until the accept or reject test became
+// branch-free; kept to check that the output is the same.
+#[cfg(test)]
+fn rej_bounded_poly_before(rho: &[u8], eta: Eta, r: u16) -> Polynomial {
     let mut j = 0;
     let mut ctx = H::default().absorb(rho).absorb(&r.to_le_bytes());
 
@@ -377,6 +435,47 @@ mod coeff_from_half_byte_is_unchanged {
                     coeff_from_half_byte_before(b, eta),
                     "b = {b}"
                 );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod rej_bounded_poly_is_unchanged {
+    use super::*;
+
+    /// Every half-byte and both eta: kept exactly when the version before
+    /// kept it, with the same coefficient.
+    #[test]
+    fn half_byte_candidate_for_every_input() {
+        for b in 0u8..16 {
+            for eta in [Eta::Two, Eta::Four] {
+                let (c, keep) = half_byte_candidate(b, eta);
+                match coeff_from_half_byte(b, eta) {
+                    Some(before) => assert_eq!((c, keep), (before, 1), "b = {b}"),
+                    None => assert_eq!(keep, 0, "b = {b}"),
+                }
+            }
+        }
+    }
+
+    /// Many seeds, every r that ExpandS uses for ML-DSA-44, 65 and 87 (0 to
+    /// 14), both eta: the same polynomial as the loop that branched.
+    #[test]
+    fn same_polynomials_as_the_loop_before() {
+        let mut seed = [0u8; 64];
+        for n in 0u32..300 {
+            let d = H::default().absorb(b"rej_bounded_poly").absorb(&n.to_le_bytes());
+            let mut d = d;
+            d.squeeze(&mut seed);
+            for r in 0u16..15 {
+                for eta in [Eta::Two, Eta::Four] {
+                    assert_eq!(
+                        rej_bounded_poly(&seed, eta, r),
+                        rej_bounded_poly_before(&seed, eta, r),
+                        "seed {n}, r {r}"
+                    );
+                }
             }
         }
     }
