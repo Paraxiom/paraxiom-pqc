@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.4 (2026-12-13)
+
+One correction in ML-DSA signing, in the ML-DSA crate this library carries
+(`paraxiom-ml-dsa` 0.1.0-rc.8, from 0.1.0-rc.7). Keys and signatures are the same bytes as
+in 0.3.3.
+
+### Fixed
+
+- **ML-DSA: the secret coefficients were computed with branches on their own value (low
+  severity, no attack was built).** When a signing key is expanded, each coefficient of the
+  secret vectors s1 and s2 was made with a branch on which third of 0..15 the kept half-byte
+  is in and a branch on whether the coefficient is negative. This library keeps a signing key
+  as its seed and expands it at every signature, so those branches ran at every signature.
+  Someone who can observe the direction of individual branches of the signing process on the
+  same machine (a branch predictor or single-stepping attack) could learn the signs of the
+  secret coefficients, which is known to help attacks on this family of schemes. Over a
+  network only the total time is visible. Now only the rejection test branches; the
+  coefficient is computed without a branch. ML-DSA-44, 65 and 87 are concerned. The NIST
+  ACVP vectors pass unchanged, and the verification keys and deterministic signatures of 0.3.3 and 0.3.4
+  were compared for 2,000 key seeds of each of the three parameter sets: the same bytes.
+
 ## 0.3.3 (2026-12-12)
 
 Three corrections that came out of a review of the published crate: two in the optional
