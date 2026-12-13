@@ -101,6 +101,44 @@ Reading:
   on both versions; they come from the re-derivation of the public matrix and from a machine
   that was not idle.
 
+## 2026-12-13, afternoon: the ML-DSA-65 row, measured with more samples (Apple M1 Max)
+
+The runs above (100,000 measurements per row) put ML-DSA-65 below 4.5 on the M1. With 500,000
+measurements per row and a new fixed key for each row, the difference shows, on both versions,
+every control below 4.5:
+
+| ML-DSA-65 sign (hedged), fixed / random key | fixed key 1 | fixed key 2 | fixed key 3 |
+|---|---|---|---|
+| 0.3.3 | 5.97 (-2.9 µs) | 7.10 (-3.0 µs) | 10.28 (-4.3 µs) |
+| 0.3.4 | 13.06 (-6.6 µs) | 8.73 (-4.1 µs) | 13.10 (-6.4 µs) |
+
+The fixed key is faster in every row, by 0.6 to 1.3 % of about 490 µs; the fix of 0.3.4 did not
+remove it. Where it comes from, measured on the same machine with internal functions exposed in a
+scratch copy (not in this repository):
+
+- Key expansion alone (`verification_key`, which this crate runs at every signature because it
+  keeps the private key as a seed), one run on 0.3.4: ML-DSA-65 fixed key faster by 4.6 µs (|t| 80
+  at 10,000 measurements); ML-DSA-87 by 0.7 µs (|t| 9.9); ML-DSA-44 by 0.3 µs (|t| 4.06, below
+  the threshold).
+- Its public half, ExpandA (the matrix, from rho): 0.02 to 0.08 µs.
+- Its secret half, ExpandS (s1 and s2, from rho'): ML-DSA-65 3.1 µs (0.3.3) and 4.1 µs (0.3.4);
+  ML-DSA-44 and 87 about 0.3 µs. The control of these rows is above 4.5 by construction: each seed
+  needs a different number of bytes, so two pools of 64 random seeds differ in mean time.
+- ExpandS keeps a half-byte below 9 (eta 4, ML-DSA-65: 7 of 16 rejected) or below 15 (eta 2,
+  ML-DSA-44 and 87: 1 of 16 rejected). FIPS 204 specifies this rejection; 0.3.4 computes the kept
+  value without a branch, the rejection test still branches.
+- Work against time, ML-DSA-65 ExpandS, six fixed seeds: 4,096 random seeds reject 2,191
+  half-bytes on average; the six fixed seeds reject 2,145 to 2,344, three of them more than
+  average, and every one runs 5.8 to 6.8 µs faster than its random pool. So the fixed key is not
+  faster because it does less work; the most likely cause is that the processor learns the
+  repeated accept and reject pattern of one seed (consistent with these numbers, not measured
+  directly).
+
+Reading: the rejection test decides only whether a half-byte is 9 or more, and a rejected value is
+never used, so its pattern carries no information on the values of s1 and s2 (our reasoning, not a
+measurement). Each key has its own small timing offset set by that pattern. Removing it would mean
+changing the FIPS 204 sampling loop to a branch-free compaction; not done.
+
 ## Finding: deterministic ML-DSA signing leaks key-dependent timing
 
 ML-DSA signing uses **rejection sampling**: it retries until a candidate passes the norm bounds,
@@ -170,7 +208,7 @@ aarch64 measurement is still to do.
 | Falcon-512 | no leak detected | floating-point sampler; power/EM not tested |
 | ML-DSA, deterministic, upstream loop | **leaks** | rejection sampling; measured before 2026-07-12 |
 | ML-DSA, deterministic, fixed-round kernel | **not measured** | `sign_deterministic_dangerous` |
-| ML-DSA, hedged | no leak detected | `sign`, the default since 2026-08-19 |
+| ML-DSA, hedged | ML-DSA-65: a few µs, from the ExpandS rejection pattern (2026-12-13) | `sign`, the default since 2026-08-19 |
 | ML-KEM-768 decapsulation | no leak detected | valid against invalid, \|t\| 1.3 |
 
 ## Next steps

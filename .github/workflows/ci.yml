@@ -26,6 +26,8 @@ jobs:
         run: cargo build --locked --all-features --verbose
       - name: Test (locked)
         run: cargo test --locked --all-features --verbose
+      - name: Wycheproof vectors (optimized; skipped by the debug run above)
+        run: cargo test --release --locked --all-features --test wycheproof
       - name: Clippy (informational)
         run: cargo clippy --all-targets --all-features
         continue-on-error: true

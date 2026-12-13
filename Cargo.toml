@@ -79,6 +79,8 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 # It builds only for tree heights 5 and 10. Test only: it never ships with the library.
 lms-signature = "=0.1.0-rc.2"
 signature = "3"
+# tests/wycheproof.rs: the ML-KEM and ML-DSA vectors of Project Wycheproof (tests/wycheproof/README.md).
+wycheproof = { version = "0.7", default-features = false, features = ["mlkem", "mldsa_sign", "mldsa_verify"] }
 
 [[test]]
 name = "lms"
