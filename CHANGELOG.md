@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.5 (unreleased)
+
+One change in ML-DSA signing, in the ML-DSA crate this library carries (`paraxiom-ml-dsa`
+0.1.0-rc.9, from 0.1.0-rc.8). Keys and signatures are the same bytes as in 0.3.4.
+
+### Changed
+
+- **ML-DSA: the accept or reject test of RejBoundedPoly no longer branches.** When a signing
+  key is expanded (at every signature, since this library keeps the key as its seed), each
+  candidate half-byte for s1 and s2 is kept or rejected by the test FIPS 204 specifies. In
+  0.3.4 that test was a branch, and the processor's branch predictor learned the accept and
+  reject pattern of a key used again: on an Apple M1 Max, signing with a key used again was
+  faster than with a new key by about 5 µs of 490 on ML-DSA-65 (|t| above 11 at 500,000
+  measurements, controls quiet). Now every candidate is written and the place moves on by 1 or
+  0; with the same harness the difference is no longer seen (|t| 0.6 to 2.3). By our reasoning
+  the pattern only says whether a half-byte was 9 (or 15) or more, and a rejected half-byte is
+  never used; the place written and the number of bytes drawn still follow it. Not a claim of
+  constant time. The keys and deterministic signatures of 0.3.4 and 0.3.5 were compared for
+  2,000 key seeds of each of ML-DSA-44, 65 and 87: the same bytes. ML-DSA-65 signing is about
+  3 % faster on that machine. Details in `docs/SIDE-CHANNEL-AUDIT.md`.
+
 ## 0.3.4 (2026-12-13)
 
 One correction in ML-DSA signing, in the ML-DSA crate this library carries

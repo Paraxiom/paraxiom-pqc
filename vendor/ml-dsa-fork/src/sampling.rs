@@ -33,20 +33,25 @@ fn coeff_from_three_bytes(b: [u8; 3]) -> Option<Elem> {
 // the value nor the test branches on `b`; only `eta`, which is public, is
 // matched. A rejected half-byte's value is computed and thrown away.
 fn half_byte_candidate(b: u8, eta: Eta) -> (Elem, usize) {
-    let b = Int::from(b);
+    let v = Int::from(b);
     match eta {
         Eta::Two => {
             // b mod 5, exact for every b < 16, without a division
-            let m = b - 5 * ((b * 205) >> 10);
+            let m = v - 5 * ((v * 205) >> 10);
             (Elem::new(2) - Elem::new(m), below(b, 15))
         }
-        Eta::Four => (Elem::new(4) - Elem::new(b), below(b, 9)),
+        Eta::Four => (Elem::new(4) - Elem::new(v), below(b, 9)),
     }
 }
 
-/// 1 if `b < bound`, else 0, for `b` and `bound` below 2^31, without a branch.
-fn below(b: Int, bound: Int) -> usize {
-    (b.wrapping_sub(bound) >> 31) as usize
+/// 1 if `b < bound`, else 0, for `b` and `bound` below 128, without a branch.
+fn below(b: u8, bound: u8) -> usize {
+    usize::from(b.wrapping_sub(bound) >> 7)
+}
+
+/// 1 if `j < bound`, else 0, for `j` and `bound` below `usize::MAX / 2`, without a branch.
+fn below_usize(j: usize, bound: usize) -> usize {
+    j.wrapping_sub(bound) >> (usize::BITS - 1)
 }
 
 // Algorithm 15 CoeffFromHalfByte, as it was from F15 (0.1.0-rc.8) until the
@@ -182,7 +187,7 @@ pub(crate) fn rej_bounded_poly(rho: &[u8], eta: Eta, r: u16) -> Polynomial {
             let (c, keep) = half_byte_candidate(b, eta);
             buf[j] = c;
             // once j is 256 it stays there for the rest of this byte
-            j += keep & below(j as Int, 256);
+            j += keep & below_usize(j, 256);
         }
     }
 
@@ -459,14 +464,15 @@ mod rej_bounded_poly_is_unchanged {
         }
     }
 
-    /// Many seeds, every r that ExpandS uses for ML-DSA-44, 65 and 87 (0 to
+    /// Many seeds, every `r` that `ExpandS` uses for ML-DSA-44, 65 and 87 (0 to
     /// 14), both eta: the same polynomial as the loop that branched.
     #[test]
     fn same_polynomials_as_the_loop_before() {
         let mut seed = [0u8; 64];
         for n in 0u32..300 {
-            let d = H::default().absorb(b"rej_bounded_poly").absorb(&n.to_le_bytes());
-            let mut d = d;
+            let mut d = H::default()
+                .absorb(b"rej_bounded_poly")
+                .absorb(&n.to_le_bytes());
             d.squeeze(&mut seed);
             for r in 0u16..15 {
                 for eta in [Eta::Two, Eta::Four] {
