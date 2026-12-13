@@ -61,6 +61,46 @@ KR260).
 
 The leak, and its disappearance under hedged signing, show on both CPUs.
 
+## 2026-12-12 and 13: hedged signing, fixed against random key, before and after the fix of 0.3.4
+
+Measured with `dudect_more` (a test kept outside this repository for now): both classes are
+pools of the same size, and a control (two pools of the same kind) runs beside each test; a
+row is read only if its control is below 4.5. Scale 10. The fix is that of 0.3.4: the
+secret coefficients of s1 and s2 are computed without a branch (`paraxiom-ml-dsa`
+0.1.0-rc.8).
+
+**Linux VM, aarch64 (review machine), 2026-12-12 and 13** (as reported by the reviewer, not
+rerun here)
+
+| Row | before the fix (\|t\|, three runs) | with the fix (two runs) |
+|---|---|---|
+| ML-DSA-44 sign (hedged) | 5.75, 5.85, 6.12 (controls quiet) | 0.95, 1.06 |
+| ML-DSA-65 sign (hedged) | | 5.21, 4.66 (about 5 µs of 495; controls quiet) |
+
+**Apple M1 Max, macOS, mains power, 2026-12-13** (bare metal, but other programs running:
+load about 2 to 17 during the runs)
+
+| Row | 0.3.3, one run: \|t\| (control) | 0.3.4, run 1 | run 2 | run 3 |
+|---|---|---|---|---|
+| ML-DSA-44 sign (hedged) | 0.47 (1.83) | 1.94 (0.66) | 3.12 (1.08) | 0.45 (3.87) |
+| ML-DSA-65 sign (hedged) | 1.42 (0.59) | 3.89 (1.17) | 3.84 (1.00) | 3.01 (1.31) |
+| ML-DSA-87 sign (hedged) | 0.66 (2.78) | 1.31 (0.12) | 1.77 (1.90) | 0.82 (0.59) |
+| Falcon-512 sign | 1.27 (2.20) | 0.38 (2.95) | 1.86 (0.91) | 0.66 (3.20) |
+| Falcon-1024 sign | 0.81 (4.44) | 2.32 (3.15) | 1.15 (0.66) | 2.36 (3.93) |
+
+Reading:
+
+- On the M1 no signing row reaches 4.5, before or after the fix. **The ML-DSA-44 difference
+  seen in the VM does not show on this CPU even without the fix**, so this machine can neither
+  confirm nor rule out that the fix removed it.
+- ML-DSA-65 with the fix: 3.89, 3.84, 3.01, below the threshold, with the fixed key faster by
+  3.4 to 4.3 µs of about 490 in each run, the same direction as in the VM. Without the fix,
+  one run: 1.42. Below 4.5 is "nothing found with this many measurements", not "constant
+  time"; this row stays open.
+- Some rows of operations with no secret (ML-DSA verification) reached 4.9 to 8.7 in some runs
+  on both versions; they come from the re-derivation of the public matrix and from a machine
+  that was not idle.
+
 ## Finding: deterministic ML-DSA signing leaks key-dependent timing
 
 ML-DSA signing uses **rejection sampling**: it retries until a candidate passes the norm bounds,
