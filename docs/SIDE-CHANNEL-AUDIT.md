@@ -117,8 +117,9 @@ remove it. Where it comes from, measured on the same machine with internal funct
 scratch copy (not in this repository):
 
 - Key expansion alone (`verification_key`, which this crate runs at every signature because it
-  keeps the private key as a seed): ML-DSA-65 fixed key faster by 4.6 µs (|t| 80 at 10,000
-  measurements); ML-DSA-44 by 0.3 µs, ML-DSA-87 by 0.7 µs.
+  keeps the private key as a seed), one run on 0.3.4: ML-DSA-65 fixed key faster by 4.6 µs (|t| 80
+  at 10,000 measurements); ML-DSA-87 by 0.7 µs (|t| 9.9); ML-DSA-44 by 0.3 µs (|t| 4.06, below
+  the threshold).
 - Its public half, ExpandA (the matrix, from rho): 0.02 to 0.08 µs.
 - Its secret half, ExpandS (s1 and s2, from rho'): ML-DSA-65 3.1 µs (0.3.3) and 4.1 µs (0.3.4);
   ML-DSA-44 and 87 about 0.3 µs. The control of these rows is above 4.5 by construction: each seed
@@ -128,9 +129,10 @@ scratch copy (not in this repository):
   value without a branch, the rejection test still branches.
 - Work against time, ML-DSA-65 ExpandS, six fixed seeds: 4,096 random seeds reject 2,191
   half-bytes on average; the six fixed seeds reject 2,145 to 2,344, three of them more than
-  average, and every one runs 5.8 to 6.8 µs faster than its random pool. The fixed key is faster
-  because the processor learns the repeated accept and reject pattern of one seed, not because it
-  does less work.
+  average, and every one runs 5.8 to 6.8 µs faster than its random pool. So the fixed key is not
+  faster because it does less work; the most likely cause is that the processor learns the
+  repeated accept and reject pattern of one seed (consistent with these numbers, not measured
+  directly).
 
 Reading: the rejection test decides only whether a half-byte is 9 or more, and a rejected value is
 never used, so its pattern carries no information on the values of s1 and s2 (our reasoning, not a
