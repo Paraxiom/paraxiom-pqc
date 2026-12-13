@@ -27,6 +27,23 @@ fn coeff_from_three_bytes(b: [u8; 3]) -> Option<Elem> {
 
 // Algorithm 15 CoeffFromHalfByte
 fn coeff_from_half_byte(b: u8, eta: Eta) -> Option<Elem> {
+    // The half-byte that is kept is secret: it becomes a coefficient of s1 or
+    // s2. Only the rejection test (`b < 15`, `b < 9`) may branch on it; the
+    // coefficient itself is computed without a branch.
+    match eta {
+        Eta::Two if b < 15 => {
+            let b = Int::from(b);
+            // b mod 5, exact for b < 15, without a division
+            let m = b - 5 * ((b * 205) >> 10);
+            Some(Elem::new(2) - Elem::new(m))
+        }
+        Eta::Four if b < 9 => Some(Elem::new(4) - Elem::new(Int::from(b))),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+fn coeff_from_half_byte_before(b: u8, eta: Eta) -> Option<Elem> {
     match eta {
         Eta::Two if b < 15 => {
             let b = Int::from(match b {
@@ -342,5 +359,25 @@ mod sample_in_ball_guard {
             "only {used} of the first 8 indices were ever used as a shuffle target, \
              which means j is being truncated rather than selected"
         );
+    }
+}
+
+#[cfg(test)]
+mod coeff_from_half_byte_is_unchanged {
+    use super::*;
+
+    /// Every possible input: the branch-free version gives what the version
+    /// before it gave.
+    #[test]
+    fn for_every_half_byte_and_both_eta() {
+        for b in 0u8..=255 {
+            for eta in [Eta::Two, Eta::Four] {
+                assert_eq!(
+                    coeff_from_half_byte(b, eta),
+                    coeff_from_half_byte_before(b, eta),
+                    "b = {b}"
+                );
+            }
+        }
     }
 }
