@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.4 (unreleased)
+## 0.3.4 (2026-12-13)
 
 One correction in ML-DSA signing, in the ML-DSA crate this library carries
 (`paraxiom-ml-dsa` 0.1.0-rc.8, from 0.1.0-rc.7). Keys and signatures are the same bytes as
