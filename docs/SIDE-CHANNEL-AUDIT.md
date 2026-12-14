@@ -132,12 +132,43 @@ scratch copy (not in this repository):
   average, and every one runs 5.8 to 6.8 µs faster than its random pool. So the fixed key is not
   faster because it does less work; the most likely cause is that the processor learns the
   repeated accept and reject pattern of one seed (consistent with these numbers, not measured
-  directly).
+  directly; the experiment below settles it).
 
 Reading: the rejection test decides only whether a half-byte is 9 or more, and a rejected value is
 never used, so its pattern carries no information on the values of s1 and s2 (our reasoning, not a
-measurement). Each key has its own small timing offset set by that pattern. Removing it would mean
-changing the FIPS 204 sampling loop to a branch-free compaction; not done.
+measurement). Each key has its own small timing offset set by that pattern.
+
+## 2026-12-13, evening: the rejection test without a branch (0.3.5, paraxiom-ml-dsa 0.1.0-rc.9)
+
+RejBoundedPoly now writes every candidate at place `j` and moves `j` on by 1 if the half-byte is
+kept, by 0 if not; the accept or reject test is arithmetic, not a branch. In the release build for
+aarch64 (rustc 1.96.0) the loop's only conditional branches are the loop bound `j < 256` (one loop
+for each eta) and the choice of eta, which is public. What still follows the accept and reject
+pattern: the place written (`j`) and the number of bytes drawn from SHAKE, which FIPS 204 makes
+variable. This is not a claim of constant time.
+
+Same output: keys and deterministic signatures of 0.3.4 (from crates.io) and of this version were
+compared for 2,000 key seeds of each of ML-DSA-44, 65 and 87: 6,000, none different. Tests compare
+the new loop with the old one for every half-byte and for 300 seeds, every `r` from 0 to 14, both
+eta. ACVP and Wycheproof pass.
+
+Same harness, same machine (Apple M1 Max, mains power, other programs running), clean copies of the
+tag v0.3.4 and of this version, |t| with the fixed key's difference, every control below 4.5:
+
+| ML-DSA-65 sign (hedged), 500,000 per row | fixed key 1 | fixed key 2 | fixed key 3 |
+|---|---|---|---|
+| 0.3.4 | 11.54 (-5.6 µs) | 12.62 (-5.9 µs) | 11.74 (-5.3 µs) |
+| 0.3.5 | 2.29 (+1.6 µs) | 1.48 (-1.0 µs) | 0.61 (-0.4 µs) |
+
+| Key expansion alone, 10,000 per row | ML-DSA-44 | ML-DSA-65 | ML-DSA-87 |
+|---|---|---|---|
+| 0.3.4 | 2.06 (-0.2 µs) | 103.19 (-4.8 µs) | 4.49 (-0.7 µs) |
+| 0.3.5 | 0.77 (+0.1 µs) | 1.77 (-0.05 µs) | 0.67 (+3.1 µs) |
+
+With 100,000 measurements per row on 0.3.5, hedged signing: ML-DSA-44 1.71, ML-DSA-65 0.78,
+ML-DSA-87 3.24, every control below 4.5. The difference no longer has one sign: it is gone at this
+number of measurements on this CPU, which is not a proof that nothing remains. ML-DSA-65 signing
+takes about 475 µs instead of about 491 µs (3 % less) on this machine.
 
 ## Finding: deterministic ML-DSA signing leaks key-dependent timing
 
@@ -208,7 +239,7 @@ aarch64 measurement is still to do.
 | Falcon-512 | no leak detected | floating-point sampler; power/EM not tested |
 | ML-DSA, deterministic, upstream loop | **leaks** | rejection sampling; measured before 2026-07-12 |
 | ML-DSA, deterministic, fixed-round kernel | **not measured** | `sign_deterministic_dangerous` |
-| ML-DSA, hedged | ML-DSA-65: a few µs, from the ExpandS rejection pattern (2026-12-13) | `sign`, the default since 2026-08-19 |
+| ML-DSA, hedged | 0.3.4: ML-DSA-65 a few µs, from the branch on the ExpandS rejection test; 0.3.5: nothing found at 500,000 per row (2026-12-13) | `sign`, the default since 2026-08-19 |
 | ML-KEM-768 decapsulation | no leak detected | valid against invalid, \|t\| 1.3 |
 
 ## Next steps
